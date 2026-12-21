@@ -149,8 +149,8 @@ case "$ROCM_VERSION" in
 *..* | *"-tests-"*) die "invalid ROCM_VERSION: $ROCM_VERSION" ;;
 esac
 case "$ROCM_TARBALL_URL" in
-http://* | https://*) : ;;
-*) die "ROCM_TARBALL_URL must be http(s): $ROCM_TARBALL_URL" ;;
+https://*) : ;;
+*) die "ROCM_TARBALL_URL must be https: $ROCM_TARBALL_URL" ;;
 esac
 case "$ROCM_TARBALL_URL" in
 *"-tests-"*) die "refusing -tests- tarball: $ROCM_TARBALL_URL" ;;
@@ -245,7 +245,7 @@ else
     esac
     mkdir -p "$staging_dir"
     log "Downloading and extracting ROCm tarball locally ..."
-    curl -fsSL "$ROCM_TARBALL_URL" | tar -xz -C "$staging_dir" --strip-components=1
+    curl --proto '=https' --proto-redir '=https' -fsSL "$ROCM_TARBALL_URL" | tar -xz -C "$staging_dir" --strip-components=1
     [ -n "$(ls -A "$staging_dir")" ] || die "extracted ROCm tree is empty: $staging_dir"
   fi
 fi

@@ -135,6 +135,23 @@ contents match the OCI image.
   run for R1 (see acceptance criteria) and remains to be exercised
   by the R6 nightly workflow on a runner with disk reclaimed.
 
+## R1 — SonarCloud S6506 on the tarball download (2026-12-21)
+
+SonarCloud PR analysis flagged one vulnerability on new code
+(`shell:S6506`, "HTTPS should be enforced on HTTP clients following
+redirects") at the `curl` download in `build-rocm-base.sh`, failing
+the Security Rating gate; the 68 `shell:S7688` `[` vs `[[` code
+smells do not affect that gate. Fixed at the root, no suppression:
+tarball URLs must now be `https://` (matching AGENTS.md rule 2,
+always target the HTTPS nightly index) and the download uses
+`curl --proto '=https' --proto-redir '=https'`
+(`curl --help all` confirms both flags on curl 8.24.0). Plain-HTTP
+tarball URLs are rejected before any download, so the local-HTTP
+stub used to verify the download+extract path during development
+can no longer be used against the final script; that path was
+verified before this tightening, and the supplied-rootfs packaging
+path remains locally verifiable.
+
 ## R1 — Container tooling on the dev host (2026-12-21)
 
 - `docker` 29.10.2 and `podman` 6.2.1 are both present;
