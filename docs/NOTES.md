@@ -294,3 +294,12 @@ project at `UPSTREAM_REF` (empty = default branch HEAD).
   `ldd` checks now also accept a static executable (`not a
   dynamic executable`) instead of aborting under `set -e`, mirroring
   the local smoke check.
+- SonarCloud (`docker:S6471`, `shell:S131`) fixed at the root: the
+  Runner `Dockerfile` creates a non-root system user `strixd`
+  (added to `render`/`video` groups when present) and ends with
+  `USER strixd`, so the published image does not run as root by
+  default; a supervisor may still override with its own user/group
+  mapping. `build.sh` case statements gained explicit default
+  clauses. The remaining `shell:S7688` `[` vs `[[` code smells
+  match the pre-existing style of `scripts/build-rocm-base.sh`
+  (R1) and do not affect the Security Rating gate.

@@ -255,6 +255,7 @@ if [ -n "$UPSTREAM_REF" ]; then
   [[ "$UPSTREAM_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/+~-]*$ ]] || die "invalid UPSTREAM_REF: $UPSTREAM_REF"
   case "$UPSTREAM_REF" in
   *..*) die "invalid UPSTREAM_REF: $UPSTREAM_REF" ;;
+  *) ;;
   esac
 fi
 
@@ -277,6 +278,7 @@ sanitize_runner_version() {
   [[ "$sanitized" =~ ^[0-9][A-Za-z0-9.+~-]*$ ]] || die "invalid RUNNER_VERSION: $raw (sanitized: $sanitized)"
   case "$sanitized" in
   *..*) die "invalid RUNNER_VERSION: $raw (sanitized: $sanitized)" ;;
+  *) ;;
   esac
   printf '%s' "$sanitized"
 }
@@ -294,6 +296,7 @@ if [ -n "$ROCM_VERSION" ]; then
   [[ "$ROCM_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+~-]*$ ]] || die "invalid ROCM_VERSION: $ROCM_VERSION"
   case "$ROCM_VERSION" in
   *..* | *"-tests-"*) die "invalid ROCM_VERSION: $ROCM_VERSION" ;;
+  *) ;;
   esac
 fi
 
@@ -398,6 +401,7 @@ if [ "$skip_oci" = false ]; then
       [[ "$ROCM_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+~-]*$ ]] || die "invalid ROCM_VERSION: $ROCM_VERSION"
       case "$ROCM_VERSION" in
       *..* | *"-tests-"*) die "invalid ROCM_VERSION: $ROCM_VERSION" ;;
+      *) ;;
       esac
     fi
     # OCI tags allow only [A-Za-z0-9_][A-Za-z0-9._-]{0,127}; map +/~ to -.

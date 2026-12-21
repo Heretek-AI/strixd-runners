@@ -24,7 +24,7 @@ RUN set -eu; \
     esac; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      build-essential ca-certificates cmake file git libgomp1 libssl-dev python3; \
+      build-essential ca-certificates cmake file git libgomp1 libssl-dev passwd python3; \
     if [ "$CONFIGURATION" = "vulkan" ]; then \
       apt-get install -y --no-install-recommends libvulkan1 libvulkan-dev; \
     fi; \
@@ -84,6 +84,14 @@ RUN set -eu; \
       esac; \
     fi; \
     /opt/strixd/runners/llama-cpp/bin/llama-server --version; \
+    getent group strixd >/dev/null || groupadd --system strixd; \
+    getent passwd strixd >/dev/null || useradd --system --no-create-home -g strixd -s /usr/sbin/nologin strixd; \
+    if getent group render >/dev/null; then usermod -aG render strixd; fi; \
+    if getent group video >/dev/null; then usermod -aG video strixd; fi; \
     rm -rf /src/llama.cpp/build
+
+# Run the Runner as a non-root system user (a supervisor may override
+# with its own --user / group mapping for GPU device access).
+USER strixd
 
 CMD ["/opt/strixd/runners/llama-cpp/bin/llama-server", "--version"]
