@@ -104,7 +104,7 @@ def accepted_configurations(build_sh_text: str) -> set[str] | None:
     no ``case "$CONFIGURATION"`` block exists.
     """
     match = re.search(
-        r'^[ \t]*case\s+"?\$CONFIGURATION"?\s+in\b(?P<body>.*?)(?:^[ \t]*esac\b|;;[ \t]*esac\b)',
+        r'^[ \t]*case\s+"?\$CONFIGURATION"?\s+in\b(?P<body>.*?)((?:^[ \t]*esac\b)|(?:;;[ \t]*esac\b))',
         build_sh_text,
         re.DOTALL | re.MULTILINE,
     )
