@@ -1031,3 +1031,10 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   lint were exercised locally. A real OCI build remains for R6
   CI verification, together with `ldd` captures of the real
   binary and plugins.
+- SonarCloud (`docker:S8549` on the cargo build): the Rust build
+  now passes `--locked`, so the resolved dependency versions are
+  pinned by the checked-in Cargo.lock instead of floating. (The
+  same flag is already used for gufo's `rust_bundle` upstream:
+  `cargo build --locked`.) Long-line Docker smells in the new
+  file were split; the `PATH`/`LD_LIBRARY_PATH` ENV lines remain
+  long, matching every sibling Dockerfile.

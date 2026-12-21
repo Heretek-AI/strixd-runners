@@ -80,10 +80,12 @@ RUN set -eu; \
     fi; \
     test -n "$RUST_TOOLCHAIN" || { echo "ERROR: could not determine the Rust toolchain channel" >&2; exit 1; }; \
     case "$RUST_TOOLCHAIN" in \
-      *[!A-Za-z0-9._-]*|*..*) echo "ERROR: invalid RUST_TOOLCHAIN: $RUST_TOOLCHAIN" >&2; exit 1 ;; \
+      *[!A-Za-z0-9._-]*|*..*) \
+        echo "ERROR: invalid RUST_TOOLCHAIN: $RUST_TOOLCHAIN" >&2; exit 1 ;; \
       *) ;; \
     esac; \
-    curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 120 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh; \
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 120 -fsSL \
+      https://sh.rustup.rs -o /tmp/rustup-init.sh; \
     printf '%s  %s\n' "ebecdaf415e016c8f33721c5f8fddcd6bfb50e35a571113ff581baa9de4283a1" "/tmp/rustup-init.sh" | sha256sum -c -; \
     sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN"; \
     rm -f /tmp/rustup-init.sh; \
@@ -104,7 +106,7 @@ RUN set -eu; \
       && ninja -C /src/crucible-strix-halo/build/flashnext -j "${BUILD_JOBS}" crucible_plugin \
         crucible_plugin_glm5next crucible_plugin_inkling2 \
         crucible_plugin_deepseekv41 crucible_plugin_nemochonk \
-      && CRUCIBLE_STATIC_CODECS=1 cargo build --manifest-path /src/crucible-strix-halo/rust/Cargo.toml \
+      && CRUCIBLE_STATIC_CODECS=1 cargo build --locked --manifest-path /src/crucible-strix-halo/rust/Cargo.toml \
         --release -p crucible-server --bin crucible \
       && mkdir -p /opt/strixd/runners/crucible-strix-halo/bin \
         /opt/strixd/runners/crucible-strix-halo/lib/crucible \
@@ -125,8 +127,9 @@ RUN set -eu; \
       && cp /src/crucible-strix-halo/LICENSE \
         /opt/strixd/runners/crucible-strix-halo/bin/LICENSE; \
     test -x /opt/strixd/runners/crucible-strix-halo/bin/crucible || { echo "ERROR: crucible binary missing after build" >&2; exit 1; }; \
-    for plugin in libcrucible_qwen4.so libcrucible_flashnext.so libcrucible_glm5next.so \
-        libcrucible_inkling2.so libcrucible_deepseekv41.so libcrucible_nemochonk.so; do \
+    for plugin in libcrucible_qwen4.so libcrucible_flashnext.so \
+        libcrucible_glm5next.so libcrucible_inkling2.so \
+        libcrucible_deepseekv41.so libcrucible_nemochonk.so; do \
       if [ ! -f "/opt/strixd/runners/crucible-strix-halo/lib/crucible/$plugin" ]; then \
         echo "ERROR: $plugin missing from build tree" >&2; exit 1; \
       fi; \
@@ -149,8 +152,9 @@ RUN set -eu; \
         *) ;; \
       esac; \
     fi; \
-    for plugin in libcrucible_qwen4.so libcrucible_flashnext.so libcrucible_glm5next.so \
-        libcrucible_inkling2.so libcrucible_deepseekv41.so libcrucible_nemochonk.so; do \
+    for plugin in libcrucible_qwen4.so libcrucible_flashnext.so \
+        libcrucible_glm5next.so libcrucible_inkling2.so \
+        libcrucible_deepseekv41.so libcrucible_nemochonk.so; do \
       plugin_path="/opt/strixd/runners/crucible-strix-halo/lib/crucible/$plugin"; \
       file_out="$(file "$plugin_path")"; \
       printf '%s\n' "$file_out"; \
