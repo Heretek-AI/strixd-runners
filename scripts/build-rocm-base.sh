@@ -128,9 +128,22 @@ if [ "$push" = true ] && [ "$skip_oci" = true ]; then
 fi
 
 # --- Resolve ROCm version/URL (environment overrides win) ---
-# Only call the resolver when ROCM_VERSION is unset so a version override
-# never gets paired with a newer tarball URL from the resolver.
-if [ -z "${ROCM_VERSION:-}" ]; then
+# Only call the resolver when neither override is set so a version-only or
+# URL-only override never gets paired with a mismatched resolver value.
+if [ -z "${ROCM_VERSION:-}" ] && [ -n "${ROCM_TARBALL_URL:-}" ]; then
+  rocm_file="${ROCM_TARBALL_URL##*/}"
+  rocm_file="${rocm_file%%\?*}"
+  rocm_file="${rocm_file%%#*}"
+  case "$rocm_file" in
+  "therock-dist-linux-$ROCM_ARCH-"*.tar.gz)
+    ROCM_VERSION="${rocm_file#"therock-dist-linux-$ROCM_ARCH-"}"
+    ROCM_VERSION="${ROCM_VERSION%.tar.gz}"
+    ;;
+  *)
+    die "cannot derive ROCM_VERSION from ROCM_TARBALL_URL ($ROCM_TARBALL_URL); set ROCM_VERSION explicitly"
+    ;;
+  esac
+elif [ -z "${ROCM_VERSION:-}" ]; then
   [ -x "$RESOLVE_ROCM_SCRIPT" ] || die "resolver not executable: $RESOLVE_ROCM_SCRIPT"
   rocm_json="$("$RESOLVE_ROCM_SCRIPT" "$ROCM_ARCH")"
   ROCM_VERSION="$(printf '%s' "$rocm_json" | jq -r '.version // empty')"
@@ -257,6 +270,7 @@ if [ "$skip_packages" = false ]; then
   python3 - "$NFPM_CONFIG" "$rendered_config" "$ROCM_VERSION" "$staging_dir" <<'PY'
 import json
 import pathlib
+import re
 import sys
 
 src_path, out_path, version, staging = sys.argv[1:5]
@@ -266,8 +280,8 @@ text = text.replace("${ROCM_VERSION}", version)
 text = text.replace("$ROCM_VERSION", version)
 quoted_staging = json.dumps(staging.rstrip("/") + "/")
 quoted_staging_plain = json.dumps(staging.rstrip("/"))
-text = text.replace("./build/rocm-rootfs/", quoted_staging)
-text = text.replace("./build/rocm-rootfs", quoted_staging_plain)
+text = re.sub(r"""(?:"\./build/rocm-rootfs/"|'\./build/rocm-rootfs/'|\./build/rocm-rootfs/)""", lambda _m: quoted_staging, text)
+text = re.sub(r"""(?:"\./build/rocm-rootfs"|'\./build/rocm-rootfs'|\./build/rocm-rootfs)""", lambda _m: quoted_staging_plain, text)
 if "${ROCM_VERSION" in text or "$ROCM_VERSION" in text:
     sys.stderr.write("ERROR: unrendered ROCM_VERSION placeholder in nfpm config\n")
     sys.exit(1)
