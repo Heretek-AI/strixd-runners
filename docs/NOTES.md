@@ -821,3 +821,220 @@ Runner `Dockerfile` clones the same upstream project at
   new-code Docker smells (sorted apt lists, quoted
   `$xrt_cmake_args`, long-line splits); the consecutive-`RUN`
   smells remain, matching the pre-existing R1 pattern.
+
+## R5 — upstream `crucible-strix-halo` build system (verified by reading, 2026-12-21)
+
+Verified against a shallow clone of `jaedync/crucible-strix-halo`
+at HEAD `12a28248af96fc811afbcb461d85715962815384`; paths below are
+relative to that upstream tree. The Runner `Dockerfile` clones the
+same upstream project at `UPSTREAM_REF` (empty = default branch
+HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
+
+- Build composition: two independent builds, no FFI link between
+  them at build time. (1) CMake (minimum 3.22,
+  `CMakeLists.txt:1`, C++20 + ASM) builds the per-family HIP engine
+  plugins as shared libraries; the `crucible_plugin` target
+  (`CMakeLists.txt:639`) produces `libcrucible_flashnext.so`, or
+  `libcrucible_qwen4.so` under `QWEN4_MODEL_TARGET=ON`
+  (`CMakeLists.txt:605-611`), plus `crucible_plugin_inkling2`
+  (`CMakeLists.txt:700`), `crucible_plugin_glm5next`
+  (`CMakeLists.txt:760`), `crucible_plugin_deepseekv41`
+  (`CMakeLists.txt:847`) and `crucible_plugin_nemochonk`
+  (`CMakeLists.txt:1028`) targets — six plugins total
+  (`docs/BUILD.md:38`, `docs/DOCKER.md:79`). (2) The Rust workspace
+  (`rust/Cargo.toml:5` members `crucible-ffi`, `crucible-gen`,
+  `crucible-chat`, `crucible-server`) builds the single shipped
+  binary `crucible` (`[[bin]] name = "crucible"`,
+  `rust/crucible-server/Cargo.toml:15`), which loads the plugins
+  at runtime via `dlopen` (`rust/crucible-ffi/src/plugin.rs:94`)
+  — the server crate is built with `default-features = false` on
+  `crucible-ffi`, so no `libcrucible_engine.a` link is needed for
+  the shipped binary. Upstream's own `Dockerfile:18-21,42` is the
+  canonical sequence: two CMake/Ninja plugin configurations, then
+  the cargo build.
+- HIP flags: `ROCM_PATH` (cache path, default `/opt/rocm`,
+  `CMakeLists.txt:12`), `GPU_ARCH` (default `"gfx1151"`,
+  `CMakeLists.txt:13`) and `HIPCC` (default
+  `${ROCM_PATH}/bin/hipcc`, `CMakeLists.txt:14`) — there is no
+  `AMDGPU_TARGETS` or `CMAKE_HIP_ARCHITECTURES` knob upstream
+  (a grep of `CMakeLists.txt` finds neither; `AMDGPU_TARGETS`
+  matches only other engines). Plugin links run
+  `hipcc -shared -fPIC --offload-arch=${GPU_ARCH}
+  --rocm-path=${ROCM_PATH}` (`CMakeLists.txt:622`). The Runner
+  `Dockerfile` passes `-DGPU_ARCH=gfx1151
+  -DROCM_PATH=/opt/strixd/rocm/current
+  -DCRUCIBLE_EMBED_RPATH=OFF` exactly as upstream's `Dockerfile:18,20`
+  does (with the ROCm root substituted), in two configurations:
+  `QWEN4_MODEL_TARGET=ON` (`build/qwen4`, target
+  `crucible_plugin`) and `OFF` (`build/flashnext`, targets
+  `crucible_plugin`, `crucible_plugin_glm5next`,
+  `crucible_plugin_inkling2`, `crucible_plugin_deepseekv41`,
+  `crucible_plugin_nemochonk`). `CRUCIBLE_EMBED_RPATH=OFF` keeps
+  the plugins RUNPATH-free (`CMakeLists.txt:30-34`); resolution
+  comes from `LD_LIBRARY_PATH` (the nightly base image sets it to
+  `/opt/strixd/rocm/current/lib`), which the Runner `Dockerfile`
+  also exports.
+- Rust toolchain: no `rust-toolchain.toml`/`rust-toolchain` file
+  exists upstream (verified by listing `rust/`), so the channel
+  comes from the workspace `rust-version = "1.91"`
+  (`rust/Cargo.toml:11`) — the same version upstream pins in its
+  own image (`Dockerfile:6` `rust:1.91-slim-bookworm`). The
+  `Dockerfile` prefers a `rust-toolchain.toml` channel when one
+  appears, then a bare `rust-toolchain` file, then the
+  `rust-version` fallback (gufo hardened rustup pattern: HTTPS-only
+  download + pinned SHA-256 verify before `sh`, minimal profile,
+  charset/`..` validation, toolchain removed only in the final
+  cleanup layer).
+- Output layout: `bin/crucible` plus `lib/crucible/libcrucible_*.so`
+  (upstream `Dockerfile:73-74`, `Dockerfile.ghcr:49,176`;
+  `docs/DOCKER.md:79`). Plugin discovery at runtime searches, in
+  order, `$CRUCIBLE_PLUGIN_DIR`, `<exe_dir>/../lib/crucible/`,
+  `<exe_dir>/lib/`, then `<exe_dir>/`
+  (`rust/crucible-server/src/cli/plugin_link.rs:59-78`), so the
+  Runner ships the upstream `bin/` + `lib/crucible/` layout — a
+  `bin/`-only package would still resolve plugins only via the
+  fallback `<exe_dir>/` scan when they sit beside the binary.
+  All six plugins are required siblings (like R3's `osmos-serve`
+  / R4's modules).
+- Smoke flags (verified in source):
+  `rust/crucible-server/src/bin/crucible.rs:57-60` handles
+  `--help`/`-h`/`help` (prints usage, exits 0) and `:53-55`
+  `--version`/`-V`/`version` (prints `crucible <version>`, exits
+  0) before any model/GPU work; bare invocation exits 2
+  (`:61-63`). The Runner `CMD` is `crucible --help`; both flags
+  run in the container and local smoke checks.
+- Linkage / runtime deps: a grep of `CMakeLists.txt` and the Rust
+  manifests for `vulkan`, `openmp`/`gomp`, `hipblas` and `rocblas`
+  finds no hits; plugins link only `-pthread` plus the HIP
+  runtime from `ROCM_PATH` (via `hipcc`), and the Rust binary
+  links the image codecs statically under
+  `CRUCIBLE_STATIC_CODECS=1` (`rust/crucible-server/build.rs:14,28-35`:
+  `jpeg`, `z`, `webpdemux`, `webp`, plus `sharpyuv` when present).
+  So no extra package dependencies beyond
+  `strixd-rocm-nightly-gfx1151` are declared (inventing none,
+  like R3/R4 project-maya). Build-time codec dev libraries follow
+  upstream's rust stage (`Dockerfile:37`): on the Ubuntu 24.04
+  nightly base the verified names are `libjpeg-turbo8-dev`
+  (candidate `2.1.5-2ubuntu2` in `ubuntu:24.04`;
+  `libjpeg62-turbo-dev` has no candidate there — verified with
+  `apt-cache policy` in a stock `ubuntu:24.04` container),
+  `zlib1g-dev`, `libwebp-dev` (plus `libsharpyuv-dev`); the
+  static archives `libjpeg.a`/`libz.a`/`libwebp.a`/
+  `libwebpdemux.a`/`libsharpyuv.a` were verified present in
+  `/usr/lib/x86_64-linux-gnu/` after installing them there.
+- Submodules: none — no `.gitmodules` file and
+  `git submodule status` is empty (verified in the clone);
+  `third_party/` is committed in-tree, so the `Dockerfile` runs
+  no submodule init (contrast R3).
+- Licence: Apache-2.0 — `LICENSE:2` ("Apache License, Version
+  2.0"), `rust/Cargo.toml:12` `license = "Apache-2.0"`,
+  `Dockerfile.ghcr:173` image label, and
+  `gh api repos/jaedync/crucible-strix-halo/license` reporting
+  SPDX `Apache-2.0` (verified 2026-12-21). The template's
+  `Apache-2.0` was already correct and is kept; the upstream
+  `LICENSE` ships in the payload at
+  `/opt/strixd/runners/crucible-strix-halo/bin/LICENSE` (like
+  R3/R4).
+
+## R5 — configuration, version, and base-image decisions (2026-12-21)
+
+- Single configuration: like R3, `crucible-strix-halo` is fixed
+  `rocm-gfx1151` (upstream targets gfx1151 only; no Vulkan build
+  exists — see the grep evidence above), so there is no
+  `--configuration` flag and no Vulkan branch in the renderer:
+  `CONFIGURATION` is hard-set and the default OCI tag is
+  `<sanitized-version>-rocm-gfx1151`, untruncated (an over-length
+  tag is rejected on the OCI path, never truncated).
+- Base image: `build.sh` resolves `BASE_IMAGE` fully (R3/R4
+  pattern): `ROCM_IMAGE` if set, else explicit `BASE_IMAGE`,
+  else `ghcr.io/heretek-ai/strixd-rocm-nightly-gfx1151:<sanitized
+  ROCM_VERSION>` (resolved live via
+  `scripts/resolve-rocm-nightly.sh` under `timeout 120` when
+  neither is set, exit status preserved).
+- Depends: both packagers declare
+  `strixd-rocm-nightly-gfx1151` plus the R3/R4 version pin
+  (`>= <pin>` deb / `>= <pin>` rpm; default pin = resolved
+  `ROCM_VERSION`, `--pin-rocm-version=` disables). The unpinned
+  base entry stays alongside the pin, exactly as R3/R4. No other
+  runtime deps (verified above: no Vulkan/OpenMP/hipblas/rocblas,
+  codecs statically linked).
+- Renderer: R3's hardened renderer copied verbatim (anchor/tag
+  strip, quote-aware flow split, any-indent block items,
+  inferred packager indent + lowercase normalize, duplicate
+  rejection, flow-mapping rejection with anchors allowed,
+  comment/blank skipping in all scans including section
+  boundaries, first-token ROCm identity, version-FIELD check,
+  final-list ROCm gate), adapted only at: staging placeholders
+  (`./build/crucible-strix-halo/bin/` and
+  `./build/crucible-strix-halo/lib/crucible/`, both slash forms,
+  whole-scalar quoted — the gufo second-placeholder pattern),
+  and `_required` = the ROCm pin only.
+- Version derivation/sanitization identical to R3/R4 (explicit
+  `RUNNER_VERSION` wins; version-like `UPSTREAM_REF` derives
+  with leading `v` stripped; otherwise `0.1.0`;
+  whitespace/`/`/`\`/leading-non-digit/`..` rejected).
+- Upstream commit: resolved via the GitHub API
+  (`repos/<owner>/commits/<ref>`, `timeout 30 curl --proto
+  '=https' --proto-redir '=https' --max-time 30`, exit preserved)
+  and passed as `UPSTREAM_COMMIT` (R3 `fetch`+`checkout
+  FETCH_HEAD` pattern). `UPSTREAM_REPO` defaults to
+  `jaedync/crucible-strix-halo`, env overridable.
+- `--skip-oci` path: `--bin-dir`/`CRUCIBLE_BIN_DIR` supplies the
+  engine root holding `bin/crucible` plus
+  `lib/crucible/libcrucible_*.so` (all six) and `bin/LICENSE`
+  when present (gufo tree-root pattern). Smoke = ELF + `ldd`
+  (static-safe) on every required file, plus `crucible --help`
+  and `crucible --version` (both exit 0, verified above) on the
+  binary; a missing plugin fails (exit 1).
+- `Dockerfile` build parallelism: `BUILD_JOBS` build arg
+  defaults to `1`, mirroring upstream's `Dockerfile:11` (each HIP
+  compile needs several GB of RAM); raise it only on larger
+  hosts. The toolchain is removed only in the final cleanup
+  layer (never mid-build, per the R4 rustup lesson).
+
+## R5 — Verification performed (2026-12-21)
+
+- `shellcheck runners/crucible-strix-halo/build.sh` exits 0;
+  `./runners/crucible-strix-halo/build.sh --help` exits 0 and
+  the help text matches the implemented flags.
+- Stub packaging with `nfpm` 2.49.2 (`--skip-oci --bin-dir
+  <stub-root>` with stub ELF trees from copies of `/usr/bin/true`
+  under the verified names `bin/crucible`,
+  `lib/crucible/libcrucible_{qwen4,flashnext,glm5next,inkling2,
+  deepseekv41,nemochonk}.so`, plus `bin/LICENSE`; `ROCM_VERSION`
+  set) produced `.deb` and `.rpm` under
+  `<out>/rocm-gfx1151/` (exit 0). Inspected with `ar`/`tar`
+  (deb) and `rpm -qp --requires`/`rpm2cpio` (rpm): both carry
+  `Depends`/`Requires: strixd-rocm-nightly-gfx1151` +
+  `strixd-rocm-nightly-gfx1151 (>= 10.4.0a20261221)` /
+  `>= 10.4.0a20261221`; payloads land at
+  `/opt/strixd/runners/crucible-strix-halo/bin/{crucible,LICENSE}`
+  and `/opt/strixd/runners/crucible-strix-halo/lib/crucible/libcrucible_*.so`;
+  the rpm `LICENSE` tag is `Apache-2.0`.
+- Bad inputs verified non-zero: unknown flag (exit 2), bad
+  version `1.0/bad` and `-1.0` (exit 1), invalid
+  `--upstream-commit` (exit 1), bad `--pin-rocm-version`
+  (exit 1), `--skip-oci` without `--bin-dir` (exit 1), a missing
+  required plugin sibling (`libcrucible_nemochonk.so` removed;
+  exit 1), and an over-length version OCI tag (exit 1).
+- `docker build --check runners/crucible-strix-halo` passes
+  ("Check complete, no warnings found"; lint only, no build run).
+- Upstream apt/static-codec facts were verified in a stock
+  `ubuntu:24.04` container (`apt-cache policy` candidates and
+  the presence of the static `.a` archives listed above); the
+  rustup installer pin (`ebecdaf4…4283a1`) was re-verified
+  against the live `https://sh.rustup.rs` download on this date.
+- Not verified: a real OCI build (full ROCm base pull + the two
+  CMake/HIP plugin configurations + the cargo release build
+  with static codecs + in-image smoke) was not run — only the
+  stub packaging path, upstream source reading, and Dockerfile
+  lint were exercised locally. A real OCI build remains for R6
+  CI verification, together with `ldd` captures of the real
+  binary and plugins.
+- SonarCloud (`docker:S8549` on the cargo build): the Rust build
+  now passes `--locked`, so the resolved dependency versions are
+  pinned by the checked-in Cargo.lock instead of floating. (The
+  same flag is already used for gufo's `rust_bundle` upstream:
+  `cargo build --locked`.) Long-line Docker smells in the new
+  file were split; the `PATH`/`LD_LIBRARY_PATH` ENV lines remain
+  long, matching every sibling Dockerfile.
