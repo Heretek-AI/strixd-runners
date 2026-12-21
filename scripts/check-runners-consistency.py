@@ -19,7 +19,8 @@ this script verifies, without executing any build script:
   branch never counts.
 
 Exit 1 with ``ERROR:`` lines on stderr naming every offending entry.
-No network calls are made.
+No network calls are made. Input paths are confined to the repo
+root (``--root``, default the current directory).
 
 Usage:
   check-runners-consistency.py [--runners-json runners.json]
@@ -37,6 +38,15 @@ from pathlib import Path
 EXPECTED_SCHEMA = "strixd.runners.v1"
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 CASE_RE = re.compile(r'case\s+"?\$CONFIGURATION"?\s+in\s*$')
+REQUIRED_STRING_FIELDS = (
+    "id",
+    "engine",
+    "upstream_repo",
+    "configuration",
+    "recipe_dir",
+)
+BUILDING_FILES = ("Dockerfile", "nfpm.yaml", "build.sh")
+BASE_FILES = ("Dockerfile", "nfpm.yaml")
 
 
 def fail(message: str) -> "SystemExit":
@@ -44,131 +54,183 @@ def fail(message: str) -> "SystemExit":
     return SystemExit(1)
 
 
+def _resolve_inside(root: Path, raw: str) -> Path | None:
+    """Resolve ``raw`` inside ``root``; ``None`` when it escapes."""
+    base = root.resolve()
+    candidate = Path(raw)
+    resolved = (candidate if candidate.is_absolute() else base / candidate).resolve()
+    return resolved if resolved.is_relative_to(base) else None
+
+
+def _accepted_from_pattern(line: str) -> set[str]:
+    pattern = line.split(")", 1)[0]
+    accepted: set[str] = set()
+    for alt in pattern.split("|"):
+        alt = alt.strip().strip("'\"")
+        if alt and "*" not in alt and "?" not in alt:
+            accepted.add(alt)
+    return accepted
+
+
 def accepted_configurations(build_sh_text: str) -> set[str] | None:
     """Parse accepting ``;;`` branches of the CONFIGURATION case.
 
     Returns ``None`` when no ``case "$CONFIGURATION"`` block exists.
     """
-    lines = build_sh_text.splitlines()
     accepted: set[str] = set()
     in_case = False
-    seen_case = False
-    for raw in lines:
+    for raw in build_sh_text.splitlines():
         line = raw.strip()
         if not in_case:
-            if CASE_RE.match(line):
-                in_case = True
-                seen_case = True
+            in_case = bool(CASE_RE.match(line))
             continue
         if line == "esac":
             break
-        if line.startswith("*)"):
+        if line.startswith("*)") or ") ;;" not in line:
             continue
-        if ") ;;" in line or line.endswith(") ;;"):
-            pattern = line.split(")", 1)[0]
-            for alt in pattern.split("|"):
-                alt = alt.strip().strip("'\"")
-                if alt and "*" not in alt and "?" not in alt:
-                    accepted.add(alt)
-    return accepted if seen_case else None
+        accepted.update(_accepted_from_pattern(line))
+    return accepted if in_case else None
 
 
-def _is_relative_inside(root: Path, rel: str) -> Path | None:
-    candidate = (root / rel).resolve()
+def _check_rocm_base(manifest: dict, root: Path) -> list[str]:
+    rocm_base = manifest.get("rocm_base")
+    if not isinstance(rocm_base, dict):
+        return ["rocm_base must be an object"]
+    base_dir = rocm_base.get("recipe_dir", "runners/rocm-nightly-gfx1151")
+    if not isinstance(base_dir, str) or not base_dir:
+        return ["rocm_base.recipe_dir must be a non-empty string"]
+    resolved = _resolve_inside(root, base_dir)
+    if resolved is None:
+        return [f"rocm_base recipe_dir escapes the repo root: {base_dir}"]
+    return [
+        f"rocm_base is missing {base_dir}/{name}"
+        for name in BASE_FILES
+        if not (resolved / name).is_file()
+    ]
+
+
+def _entry_name(entry: dict, index: int, seen_ids: set[str]) -> tuple[str, list[str]]:
+    where = f"runners[{index}]"
+    errors: list[str] = []
+    entry_id = entry.get("id")
+    if isinstance(entry_id, str) and entry_id:
+        where = f"runner {entry_id!r}"
+        if entry_id in seen_ids:
+            errors.append(f"duplicate runner id: {entry_id}")
+        seen_ids.add(entry_id)
+    return where, errors
+
+
+def _check_entry_fields(entry: dict, where: str) -> list[str]:
+    errors = [
+        f"{where}: {key} must be a non-empty string"
+        for key in REQUIRED_STRING_FIELDS
+        if not isinstance(entry.get(key), str) or not entry.get(key, "").strip()
+    ]
+    upstream_repo = entry.get("upstream_repo")
+    if (
+        isinstance(upstream_repo, str)
+        and upstream_repo
+        and not REPO_RE.match(upstream_repo)
+    ):
+        errors.append(f"{where}: upstream_repo must be owner/repo: {upstream_repo}")
+    channels = entry.get("channels")
+    if (
+        not isinstance(channels, dict)
+        or "nightly" not in channels
+        or "verified" not in channels
+    ):
+        errors.append(f"{where}: channels must carry nightly and verified keys")
+    return errors
+
+
+def _check_configuration(
+    resolved: Path, where: str, recipe_dir: str, configuration: object
+) -> list[str]:
+    build_sh = resolved / "build.sh"
+    if (
+        not build_sh.is_file()
+        or not isinstance(configuration, str)
+        or not configuration
+    ):
+        return []
     try:
-        candidate.relative_to(root.resolve())
-    except ValueError:
-        return None
-    return candidate
+        text = build_sh.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"{where}: cannot read {recipe_dir}/build.sh: {exc}"]
+    accepted = accepted_configurations(text)
+    if accepted is None:
+        return [
+            f"{where}: {recipe_dir}/build.sh has no CONFIGURATION case to verify against"
+        ]
+    if configuration not in accepted:
+        return [
+            f"{where}: configuration {configuration!r} is not buildable by "
+            f"{recipe_dir}/build.sh (accepted: {sorted(accepted)}); "
+            "the manifest must not advertise unbuildable configurations"
+        ]
+    return []
+
+
+def _check_building_path(entry: dict, where: str, root: Path) -> list[str]:
+    recipe_dir = entry.get("recipe_dir")
+    if not isinstance(recipe_dir, str) or not recipe_dir:
+        return []
+    if Path(recipe_dir).is_absolute():
+        return [f"{where}: recipe_dir must be relative: {recipe_dir}"]
+    resolved = _resolve_inside(root, recipe_dir)
+    if resolved is None:
+        return [f"{where}: recipe_dir escapes the repo root: {recipe_dir}"]
+    errors = [
+        f"{where}: missing building path {recipe_dir}/{name}"
+        for name in BUILDING_FILES
+        if not (resolved / name).is_file()
+    ]
+    errors.extend(
+        _check_configuration(resolved, where, recipe_dir, entry.get("configuration"))
+    )
+    return errors
+
+
+def _check_entry(
+    entry: object, index: int, seen_ids: set[str], root: Path
+) -> list[str]:
+    if not isinstance(entry, dict):
+        return [f"runners[{index}] must be an object"]
+    where, errors = _entry_name(entry, index, seen_ids)
+    errors.extend(_check_entry_fields(entry, where))
+    errors.extend(_check_building_path(entry, where, root))
+    return errors
 
 
 def check_manifest(manifest: object, root: Path) -> list[str]:
-    errors: list[str] = []
     if not isinstance(manifest, dict):
         return ["runners.json top level must be a JSON object"]
+    errors: list[str] = []
     if manifest.get("schema") != EXPECTED_SCHEMA:
         errors.append(f"schema must be {EXPECTED_SCHEMA!r}")
-    rocm_base = manifest.get("rocm_base")
-    if not isinstance(rocm_base, dict):
-        errors.append("rocm_base must be an object")
-    else:
-        base_dir = rocm_base.get("recipe_dir", "runners/rocm-nightly-gfx1151")
-        if not isinstance(base_dir, str) or not base_dir:
-            errors.append("rocm_base.recipe_dir must be a non-empty string")
-        else:
-            resolved = _is_relative_inside(root, base_dir)
-            if resolved is None:
-                errors.append(f"rocm_base recipe_dir escapes the repo root: {base_dir}")
-            else:
-                for name in ("Dockerfile", "nfpm.yaml"):
-                    if not (resolved / name).is_file():
-                        errors.append(f"rocm_base is missing {base_dir}/{name}")
+    errors.extend(_check_rocm_base(manifest, root))
     runners = manifest.get("runners")
     if not isinstance(runners, list) or not runners:
         return errors + ["runners must be a non-empty array"]
     seen_ids: set[str] = set()
     for index, entry in enumerate(runners):
-        where = f"runners[{index}]"
-        if not isinstance(entry, dict):
-            errors.append(f"{where} must be an object")
-            continue
-        entry_id = entry.get("id")
-        if isinstance(entry_id, str) and entry_id:
-            where = f"runner {entry_id!r}"
-            if entry_id in seen_ids:
-                errors.append(f"duplicate runner id: {entry_id}")
-            seen_ids.add(entry_id)
-        for key in ("id", "engine", "upstream_repo", "configuration", "recipe_dir"):
-            value = entry.get(key)
-            if not isinstance(value, str) or not value.strip():
-                errors.append(f"{where}: {key} must be a non-empty string")
-        upstream_repo = entry.get("upstream_repo")
-        if (
-            isinstance(upstream_repo, str)
-            and upstream_repo
-            and not REPO_RE.match(upstream_repo)
-        ):
-            errors.append(f"{where}: upstream_repo must be owner/repo: {upstream_repo}")
-        channels = entry.get("channels")
-        if (
-            not isinstance(channels, dict)
-            or "nightly" not in channels
-            or "verified" not in channels
-        ):
-            errors.append(f"{where}: channels must carry nightly and verified keys")
-        recipe_dir = entry.get("recipe_dir")
-        configuration = entry.get("configuration")
-        if not isinstance(recipe_dir, str) or not recipe_dir:
-            continue
-        if Path(recipe_dir).is_absolute():
-            errors.append(f"{where}: recipe_dir must be relative: {recipe_dir}")
-            continue
-        resolved = _is_relative_inside(root, recipe_dir)
-        if resolved is None:
-            errors.append(f"{where}: recipe_dir escapes the repo root: {recipe_dir}")
-            continue
-        for name in ("Dockerfile", "nfpm.yaml", "build.sh"):
-            if not (resolved / name).is_file():
-                errors.append(f"{where}: missing building path {recipe_dir}/{name}")
-        build_sh = resolved / "build.sh"
-        if build_sh.is_file() and isinstance(configuration, str) and configuration:
-            try:
-                text = build_sh.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as exc:
-                errors.append(f"{where}: cannot read {recipe_dir}/build.sh: {exc}")
-                continue
-            accepted = accepted_configurations(text)
-            if accepted is None:
-                errors.append(
-                    f"{where}: {recipe_dir}/build.sh has no CONFIGURATION case to verify against"
-                )
-            elif configuration not in accepted:
-                errors.append(
-                    f"{where}: configuration {configuration!r} is not buildable by "
-                    f"{recipe_dir}/build.sh (accepted: {sorted(accepted)}); "
-                    "the manifest must not advertise unbuildable configurations"
-                )
+        errors.extend(_check_entry(entry, index, seen_ids, root))
     return errors
+
+
+def _load_manifest(path: Path) -> dict:
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise fail(f"runners.json not found: {path}")
+    except json.JSONDecodeError as exc:
+        raise fail(f"runners.json is not valid JSON: {path}: {exc}")
+    except UnicodeDecodeError as exc:
+        raise fail(f"runners.json is not valid UTF-8: {path}: {exc}")
+    if not isinstance(manifest, dict):
+        raise fail("runners.json top level must be a JSON object")
+    return manifest
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -179,24 +241,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", default=".")
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
-    path = Path(args.runners_json)
-    if not path.is_absolute():
-        path = (root / path).resolve()
-    try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise fail(f"runners.json not found: {path}")
-    except json.JSONDecodeError as exc:
-        raise fail(f"runners.json is not valid JSON: {path}: {exc}")
-    except UnicodeDecodeError as exc:
-        raise fail(f"runners.json is not valid UTF-8: {path}: {exc}")
+    path = _resolve_inside(root, args.runners_json)
+    if path is None:
+        raise fail(
+            f"refusing to access a path outside the repo root: {args.runners_json}"
+        )
+    manifest = _load_manifest(path)
     errors = check_manifest(manifest, root)
     if errors:
         for message in errors:
             print(f"ERROR: {message}", file=sys.stderr)
         return 1
-    count = len(manifest.get("runners", [])) if isinstance(manifest, dict) else 0
-    print(f"runners.json consistency OK: {count} entries, all configurations buildable")
+    print(
+        f"runners.json consistency OK: {len(manifest.get('runners', []))} entries, "
+        "all configurations buildable"
+    )
     return 0
 
 
