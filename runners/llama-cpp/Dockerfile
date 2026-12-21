@@ -6,6 +6,7 @@ FROM ${BASE_IMAGE}
 # select FROM conditionally, so this file takes one resolved base image.
 ARG CONFIGURATION=rocm-gfx1151
 ARG UPSTREAM_REF=
+ARG UPSTREAM_COMMIT=
 ARG RUNNER_VERSION=
 
 LABEL org.opencontainers.image.version="${RUNNER_VERSION}" \
@@ -30,8 +31,16 @@ RUN set -eu; \
     fi; \
     rm -rf /var/lib/apt/lists/*
 
+# UPSTREAM_COMMIT (resolved by build.sh via the GitHub API) pins the
+# exact commit: changing it invalidates this layer while unchanged
+# commits keep the cache. Without it the clone follows the ref/HEAD.
 RUN set -eu; \
-    if [ -n "$UPSTREAM_REF" ]; then \
+    if [ -n "$UPSTREAM_COMMIT" ]; then \
+      git init /src/llama.cpp; \
+      git -C /src/llama.cpp remote add origin https://github.com/ggml-org/llama.cpp; \
+      git -C /src/llama.cpp fetch --depth 1 origin "$UPSTREAM_COMMIT"; \
+      git -C /src/llama.cpp checkout FETCH_HEAD; \
+    elif [ -n "$UPSTREAM_REF" ]; then \
       git clone --depth 1 --branch "$UPSTREAM_REF" \
         https://github.com/ggml-org/llama.cpp /src/llama.cpp; \
     else \

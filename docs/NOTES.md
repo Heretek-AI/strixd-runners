@@ -1246,3 +1246,74 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   `createrepo_c` before creating any output (no partial tree on
   the loud-fail path); and the `force_all` matrix is projected to
   the checker's emitted shape (no nested `channels`).
+
+## R2 — renderer parity port (2026-12-21)
+
+- The hardened `nfpm` renderer from the R3 libosmos Runner was
+  ported into the llama-cpp renderer's embedded `python3` heredoc,
+  together with the two contract fixes the libosmos copy carries:
+  (1) `_strip_props` drops leading anchor/tag tokens before
+  flow-list detection in `_parse_list`, so an anchored flow base
+  list (`depends: &based [...]`) parses; (2) `_split_flow_items`
+  splits flow sequences quote/bracket-aware, so quoted constraints
+  containing commas survive intact; (3) block items match at any
+  deeper indent and `_parse_list` stops at the first non-item
+  line, reconstructing the exact original range (no dropped
+  deeper-indented items); (4) packager sections are matched
+  case-insensitively at the inferred actual indent (first
+  non-comment child level under `overrides:`) and headers are
+  normalized to lowercase (`Deb:` renders as `deb:`); (5)
+  duplicate packager sections are rejected loudly
+  (`ERROR: duplicate overrides section ...`); (6) the ROCm gate
+  runs on the FINAL per-packager lists, so a ROCm dep present only
+  in `overrides:` satisfies `rocm-gfx1151` (the `vulkan` exclusion
+  still filters by first-token identity over base+existing+required);
+  (7) the rendered `version:` field value is verified directly by
+  regex capture, not by whole-text substring. Contract fixes:
+  (8) the ROCm version pin (`PIN_ROCM_VERSION` env with the
+  `__DEFAULT__` sentinel, `--pin-rocm-version` in both forms,
+  regex plus `..`/`-tests-` rejection; deb
+  `strixd-rocm-nightly-gfx1151 (>= <pin>)`, rpm
+  `strixd-rocm-nightly-gfx1151 >= <pin>`, flowing into the OCI
+  path after the resolver and as the `--skip-oci` default from
+  `ROCM_VERSION`); (9) the upstream-commit cache input
+  (`UPSTREAM_REPO` default `ggml-org/llama.cpp`, `UPSTREAM_COMMIT`
+  env/`--upstream-commit` with 40-hex validation and mismatch
+  die, GitHub API resolution in the OCI path via `timeout 30 curl
+  --proto '=https' --proto-redir '=https' --max-time 30`, passed
+  as the `UPSTREAM_COMMIT` build arg; the `Dockerfile` clone layer
+  fetches and checks out `FETCH_HEAD` when it is set, keeping the
+  `--branch`/plain-clone fallbacks). `--help` and the Environment
+  lists document both new inputs.
+- Divergence closed: the R2 renderer now equals the R3 renderer
+  logic modulo engine specifics (two configurations with the
+  vulkan dependency set `libvulkan1`/`libgomp1` deb /
+  `vulkan-loader`/`libgomp` rpm and the identity-based ROCm
+  exclusion, the `./build/llama-cpp/bin/` staging placeholder in
+  both slash forms, the `llama-server` binary set, and the
+  per-configuration OCI tags and output directories). The
+  round-5 comment-line skipping in both section-boundary scans is
+  subsumed by the ported logic and re-verified by test; the
+  round-4 identity exclusion, flow-mapping rejection, and
+  anchored-header acceptance are preserved.
+- Verification (local, `nfpm` 2.49.2, stub ELF `llama-server`):
+  `shellcheck` exit 0; `--help` exit 0 including the new flags;
+  a 25-case matrix over both configurations passed (anchored flow
+  base list, indent-4 sections with capital headers verified in
+  package metadata, duplicate-section rejection, deeper-indented
+  items, quoted flow constraint with comma, hardcoded-version
+  field rejection, space-before-colon, ROCm-only-in-overrides for
+  both configurations, comment-line and constrained-dep guards,
+  flow-mapping rejection, anchored headers, canonical templates
+  with pin/plain/vulkan dependency sets and the
+  `/opt/strixd/runners/llama-cpp/bin/llama-server` payload, the
+  no-trailing-slash staging placeholder variant, and bad-input
+  exits for invalid `--upstream-commit`/`--pin-rocm-version` and
+  unknown flags); `docker build --check runners/llama-cpp` exit 0.
+- Not verified: a real OCI build (ROCm base pull plus upstream
+  compile) and the live GitHub API commit resolution including
+  the explicit-commit mismatch die (that code runs only on the
+  OCI path after the base-image resolution; the explicit-value
+  40-hex validation is verified locally). The llama `Dockerfile`
+  has no `curl` download step, so no `--proto`/`--max-time`
+  hardening was needed there.
