@@ -68,13 +68,23 @@ def _accepted_from_arm(arm: str) -> set[str]:
     the caller). Only a whitespace-only body counts as accepting, so
     a rejection arm such as ``vulkan) (exit 1) ;;`` never contributes.
     """
+    # Comments between arms belong to no pattern; drop comment lines.
+    arm = "\n".join(
+        line for line in arm.splitlines() if not line.strip().startswith("#")
+    )
     pattern, sep, body = arm.partition(")")
     if not sep or body.strip():
         return set()
+    # Bash allows an optional leading "(" before the pattern list.
+    pattern = pattern.strip()
+    if pattern.startswith("("):
+        pattern = pattern[1:]
     accepted: set[str] = set()
     for alt in pattern.split("|"):
         alt = alt.strip().strip("'\"")
-        if alt and "*" not in alt and "?" not in alt:
+        # Bracket/glob patterns are not literal configuration names;
+        # fail closed by not treating them as accepting this value.
+        if alt and "*" not in alt and "?" not in alt and "[" not in alt and "]" not in alt:
             accepted.add(alt)
     return accepted
 
@@ -87,9 +97,9 @@ def accepted_configurations(build_sh_text: str) -> set[str] | None:
     no ``case "$CONFIGURATION"`` block exists.
     """
     match = re.search(
-        r'case\s+"?\$CONFIGURATION"?\s+in\b(?P<body>.*?)\besac\b',
+        r'^[ \t]*case\s+"?\$CONFIGURATION"?\s+in\b(?P<body>.*?)\besac\b',
         build_sh_text,
-        re.DOTALL,
+        re.DOTALL | re.MULTILINE,
     )
     if match is None:
         return None
