@@ -41,6 +41,11 @@ CONFIGURATION="rocm-gfx1151"
 UPSTREAM_REF="${UPSTREAM_REF:-}"
 ROCM_ARCH="${ROCM_ARCH:-gfx1151}"
 ROCM_VERSION="${ROCM_VERSION:-}"
+PIN_ROCM_VERSION="${PIN_ROCM_VERSION-__DEFAULT__}"
+_pin_explicit=false
+[ "$PIN_ROCM_VERSION" != "__DEFAULT__" ] && _pin_explicit=true
+UPSTREAM_REPO="${UPSTREAM_REPO:-mrsirg97-rgb/libosmos}"
+UPSTREAM_COMMIT="${UPSTREAM_COMMIT:-}"
 ROCM_IMAGE="${ROCM_IMAGE:-}"
 BASE_IMAGE="${BASE_IMAGE:-}"
 LIBOSMOS_BIN_DIR="${LIBOSMOS_BIN_DIR:-}"
@@ -83,6 +88,10 @@ Options:
   --skip-oci              Skip the OCI build; smoke-check and package the
                           tree from --bin-dir / LIBOSMOS_BIN_DIR instead
   --skip-packages         Skip .deb/.rpm packaging (OCI build only)
+  --upstream-commit <sha> Full 40-hex commit to build (default: resolve
+                          UPSTREAM_REF via the GitHub API; API-only ref)
+  --pin-rocm-version <v>  ROCm version pinned in package dependencies
+                          (default: resolved ROCM_VERSION; empty disables)
   -h, --help              Show this help
 
 Version rules: RUNNER_VERSION (env or --runner-version) wins as-is. If
@@ -98,7 +107,8 @@ OCI tags additionally map '+'/'~' and other invalid characters to '-'
 Environment: UPSTREAM_REF, RUNNER_VERSION, ROCM_ARCH,
 ROCM_VERSION, ROCM_IMAGE, RESOLVE_ROCM_SCRIPT, BASE_IMAGE, IMAGE,
 IMAGE_TAG, CONTAINER_ENGINE, NFPM_BIN, NFPM_CONFIG, OUTPUT_DIR,
-LIBOSMOS_BIN_DIR, PUSH=1.
+LIBOSMOS_BIN_DIR, PIN_ROCM_VERSION, UPSTREAM_REPO, UPSTREAM_COMMIT,
+GITHUB_API_BASE, PUSH=1.
 EOF
 }
 
@@ -165,6 +175,30 @@ while [ "$#" -gt 0 ]; do
     ;;
   --bin-dir=*)
     LIBOSMOS_BIN_DIR="${1#--bin-dir=}"
+    shift
+    ;;
+  --upstream-commit)
+    [ "$#" -ge 2 ] || {
+      echo "ERROR: --upstream-commit needs a value" >&2; exit 2
+    }
+    UPSTREAM_COMMIT="$2"
+    shift 2
+    ;;
+  --upstream-commit=*)
+    UPSTREAM_COMMIT="${1#--upstream-commit=}"
+    shift
+    ;;
+  --pin-rocm-version)
+    [ "$#" -ge 2 ] || {
+      echo "ERROR: --pin-rocm-version needs a value" >&2; exit 2
+    }
+    PIN_ROCM_VERSION="$2"
+    _pin_explicit=true
+    shift 2
+    ;;
+  --pin-rocm-version=*)
+    PIN_ROCM_VERSION="${1#--pin-rocm-version=}"
+    _pin_explicit=true
     shift
     ;;
   --output-dir)
@@ -289,6 +323,29 @@ if [ -n "$ROCM_VERSION" ]; then
   esac
 fi
 
+# --- ROCm pin version (package dependency constraint) ---
+# The native packages pin the ROCm nightly they were built against
+# (deb: (>= v); rpm: >= v). Default: the resolved ROCM_VERSION
+# (env/flag, else via the resolver -- see packaging below). An
+# explicit --pin-rocm-version= (empty) disables the pin.
+if [ "$_pin_explicit" = false ]; then
+  PIN_ROCM_VERSION="$ROCM_VERSION"
+fi
+if [ -n "$PIN_ROCM_VERSION" ]; then
+  [[ "$PIN_ROCM_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+~-]*$ ]] || die "invalid PIN_ROCM_VERSION: $PIN_ROCM_VERSION"
+  case "$PIN_ROCM_VERSION" in
+  *..* | *"-tests-"*) die "invalid PIN_ROCM_VERSION: $PIN_ROCM_VERSION" ;;
+  *) ;;
+  esac
+fi
+
+# --- Upstream commit (Docker layer cache input) ---
+# Resolved in the OCI path below (API-only ref; timeout-wrapped,
+# exit status preserved). Validated here when explicitly given.
+if [ -n "$UPSTREAM_COMMIT" ]; then
+  [[ "$UPSTREAM_COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "invalid UPSTREAM_COMMIT: $UPSTREAM_COMMIT (expected 40 lowercase hex chars)"
+fi
+
 # --- OCI tag ---
 if [ -z "$IMAGE_TAG" ]; then
   # OCI tags allow only [A-Za-z0-9_][A-Za-z0-9._-]{0,127}; map +/~ to -.
@@ -352,9 +409,10 @@ smoke_check_local() {
   log "osmos-api --help output:"
   printf '%s\n' "$help_out"
   # osmos-api execs osmos-serve (its HIP Engine child, found next to
-  # itself via /proc/self/exe) at serving time; when the child ships
-  # alongside, it must pass the same ELF/ldd checks (no --help run: the
-  # child also needs the ROCm runtime to start serving).
+  # itself via /proc/self/exe) at serving time, so the child is part
+  # of the required input tree (matching the OCI path's staged-tree
+  # check): it must exist and pass the same ELF/ldd checks (no
+  # --help run: the child also needs the ROCm runtime to serve).
   serve_bin="$(dirname -- "$server_bin")/osmos-serve"
   if [ -e "$serve_bin" ]; then
     [ -x "$serve_bin" ] || die "osmos-serve is not executable: $serve_bin"
@@ -375,7 +433,7 @@ smoke_check_local() {
       esac
     fi
   else
-    log "WARNING: no osmos-serve next to osmos-api (packaging the frontend only): $serve_bin"
+    die "osmos-serve sibling is required next to osmos-api (the API execs it via /proc/self/exe): $serve_bin"
   fi
 }
 
@@ -425,10 +483,45 @@ if [ "$skip_oci" = false ]; then
   fi
   log "Base image:     $resolved_base_image"
 
+  # Pin version follows the resolved ROCm version when defaulted.
+  if [ "$_pin_explicit" = false ]; then
+    PIN_ROCM_VERSION="$ROCM_VERSION"
+  fi
+  if [ -n "$PIN_ROCM_VERSION" ]; then
+    log "ROCm pin:       $PIN_ROCM_VERSION"
+  else
+    log "ROCm pin:       <disabled>"
+  fi
+
+  # Resolve the upstream commit (cache input for the clone layer).
+  # API-only ref: resolves UPSTREAM_REF or the default-branch HEAD;
+  # empty ref = HEAD. The resolved SHA is passed as a build arg so
+  # Docker invalidates the source layer exactly when it changes.
+  if [ "$skip_packages" = false ] || [ "$skip_oci" = false ]; then
+    command -v curl >/dev/null 2>&1 || die "curl is required to resolve UPSTREAM_COMMIT"
+    command -v timeout >/dev/null 2>&1 || die "timeout is required but not found in PATH"
+    api_base="$(printf '%s' "${GITHUB_API_BASE:-https://api.github.com}" | sed 's:/*$::')"
+    resolve_ref="${UPSTREAM_REF:-HEAD}"
+    api_url="$api_base/repos/$UPSTREAM_REPO/commits/$resolve_ref"
+    log "Resolving upstream commit: $UPSTREAM_REPO@$resolve_ref"
+    if ! commit_resp="$(timeout 30 curl --proto '=https' --proto-redir '=https' --max-time 30 -fsSL -H 'Accept: application/vnd.github+json' "$api_url")"; then
+      die "could not resolve upstream commit for $UPSTREAM_REPO@$resolve_ref ($api_url)"
+    fi
+    resolved_commit="$(printf '%s' "$commit_resp" | jq -r '.sha // empty')"
+    [ -n "$resolved_commit" ] || die "could not parse upstream commit SHA from API response"
+    [[ "$resolved_commit" =~ ^[0-9a-f]{40}$ ]] || die "invalid upstream commit SHA: $resolved_commit"
+    if [ -n "$UPSTREAM_COMMIT" ] && [ "$UPSTREAM_COMMIT" != "$resolved_commit" ]; then
+      die "UPSTREAM_COMMIT ($UPSTREAM_COMMIT) does not match resolved $UPSTREAM_REPO@$resolve_ref ($resolved_commit)"
+    fi
+    UPSTREAM_COMMIT="$resolved_commit"
+    log "Upstream commit: $UPSTREAM_COMMIT"
+  fi
+
   build_args=(
     --build-arg "BASE_IMAGE=$resolved_base_image"
     --build-arg "UPSTREAM_REF=$UPSTREAM_REF"
     --build-arg "RUNNER_VERSION=$RUNNER_VERSION"
+    --build-arg "UPSTREAM_COMMIT=$UPSTREAM_COMMIT"
   )
 
   log "Building OCI image with $ENGINE ..."
@@ -474,13 +567,13 @@ if [ "$skip_packages" = false ]; then
   # the concrete version + YAML-quoted staging path, replacing the
   # whole src scalar. The rocm-gfx1151 Runner must keep the ROCm base
   # dependency.
-  python3 - "$NFPM_CONFIG" "$rendered_config" "$RUNNER_VERSION" "$staging_bin" <<'PY'
+  python3 - "$NFPM_CONFIG" "$rendered_config" "$RUNNER_VERSION" "$staging_bin" "$PIN_ROCM_VERSION" <<'PY'
 import json
 import pathlib
 import re
 import sys
 
-src_path, out_path, version, staging = sys.argv[1:5]
+src_path, out_path, version, staging, pin_rocm_version = sys.argv[1:6]
 text = pathlib.Path(src_path).read_text()
 text = text.replace("${RUNNER_VERSION:-0.1.0}", version)
 text = text.replace("${RUNNER_VERSION}", version)
@@ -642,7 +735,16 @@ def _is_rocm_dep(dep):
 
 
 _effective_base = list(_base_deps)
-_required = {"deb": [], "rpm": []}
+# Pin the ROCm nightly the Runner was built against (nfpm forms
+# verified: deb "name (>= v)", rpm "name >= v"): appended after the
+# template deps so an explicitly constrained template entry would
+# still be present alongside the pin.
+if pin_rocm_version:
+    _pin_deb = "strixd-rocm-nightly-gfx1151 (>= " + pin_rocm_version + ")"
+    _pin_rpm = "strixd-rocm-nightly-gfx1151 >= " + pin_rocm_version
+else:
+    _pin_deb = _pin_rpm = "strixd-rocm-nightly-gfx1151"
+_required = {"deb": [_pin_deb], "rpm": [_pin_rpm]}
 _existing = {"deb": [], "rpm": []}
 _ov_rng = _top_key_range(_lines, "overrides")
 _ov_indent = None

@@ -5,6 +5,7 @@ FROM ${BASE_IMAGE}
 # fully to the ROCm nightly base image; Docker cannot select FROM
 # conditionally, so this file takes one resolved base image.
 ARG UPSTREAM_REF=
+ARG UPSTREAM_COMMIT=
 ARG RUNNER_VERSION=
 
 LABEL org.opencontainers.image.version="${RUNNER_VERSION}" \
@@ -25,8 +26,16 @@ RUN set -eu; \
 
 # libosmos is a git-submodule build (third_party/libevt): a plain
 # clone leaves the submodule empty, so init it explicitly afterwards.
+# UPSTREAM_COMMIT (resolved by build.sh via the GitHub API) pins the
+# exact commit: changing it invalidates this layer while unchanged
+# commits keep the cache. Without it the clone follows the ref/HEAD.
 RUN set -eu; \
-    if [ -n "$UPSTREAM_REF" ]; then \
+    if [ -n "$UPSTREAM_COMMIT" ]; then \
+      git init /src/libosmos; \
+      git -C /src/libosmos remote add origin https://github.com/mrsirg97-rgb/libosmos; \
+      git -C /src/libosmos fetch --depth 1 origin "$UPSTREAM_COMMIT"; \
+      git -C /src/libosmos checkout FETCH_HEAD; \
+    elif [ -n "$UPSTREAM_REF" ]; then \
       git clone --depth 1 --branch "$UPSTREAM_REF" \
         https://github.com/mrsirg97-rgb/libosmos /src/libosmos; \
     else \
@@ -50,6 +59,7 @@ RUN set -eu; \
     mkdir -p /opt/strixd/runners/libosmos/bin; \
     cp /src/libosmos/bin/osmos-serve /src/libosmos/bin/osmos-api \
       /opt/strixd/runners/libosmos/bin/; \
+    cp /src/libosmos/LICENSE /opt/strixd/runners/libosmos/bin/LICENSE; \
     file_out="$(file /opt/strixd/runners/libosmos/bin/osmos-api)"; \
     printf '%s\n' "$file_out"; \
     case "$file_out" in \

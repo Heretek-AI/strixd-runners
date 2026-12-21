@@ -306,6 +306,23 @@ project at `UPSTREAM_REF` (empty = default branch HEAD).
   whole-text substring check. The identical pre-fix logic in
   `runners/llama-cpp/build.sh` (R2) is tracked separately; the
   R3 copy carries the fixes.
+- Packaging contract fixes (CodeRabbit round on PR #10): the
+  `--skip-oci` path now requires the `osmos-serve` sibling (the
+  API execs it via `/proc/self/exe`; matches the OCI staged-tree
+  check); native packages pin the ROCm nightly version in their
+  dependencies (deb `name (>= v)`, rpm `name >= v`; default is
+  the resolved `ROCM_VERSION`, `--pin-rocm-version=` disables,
+  forms verified with `nfpm` 2.49.2); the upstream `LICENSE`
+  notice (MIT) ships in the payload at
+  `/opt/strixd/runners/libosmos/bin/LICENSE` (Dockerfile copies
+  it alongside the binaries); and the upstream commit is
+  resolved via the GitHub API (timeout-wrapped, exit preserved)
+  and passed as `UPSTREAM_COMMIT` so the clone layer is a
+  build-cache input keyed to the exact commit (Dockerfile
+  `fetch`+`checkout FETCH_HEAD` path verified against the live
+  upstream: API/`ls-remote`/`FETCH_HEAD` all `875c8b4…`). The
+  same pin applies to the R2 llama-cpp renderer by the same
+  contract; that copy is tracked separately per Depth-0 routing.
 - Reviewer regressions (fixed before PR): the `nfpm` renderer's
   no-trailing-slash substitution referenced an undefined variable;
   verified fixed by packaging from a template variant with
