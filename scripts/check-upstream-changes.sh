@@ -72,12 +72,17 @@ rocm_version=""
 rocm_url=""
 rocm_filename=""
 if [ -x "$RESOLVE_ROCM_SCRIPT" ]; then
-  if rocm_json="$("$RESOLVE_ROCM_SCRIPT" "$ROCM_ARCH" 2>/dev/null)"; then
+  if command -v timeout >/dev/null 2>&1; then
+    rocm_json="$(timeout --kill-after=5 45 "$RESOLVE_ROCM_SCRIPT" "$ROCM_ARCH" 2>/dev/null || true)"
+  else
+    rocm_json="$("$RESOLVE_ROCM_SCRIPT" "$ROCM_ARCH" 2>/dev/null || true)"
+  fi
+  if [ -n "$rocm_json" ]; then
     rocm_version="$(printf '%s' "$rocm_json" | jq -r '.version // empty')"
     rocm_url="$(printf '%s' "$rocm_json" | jq -r '.url // empty')"
     rocm_filename="$(printf '%s' "$rocm_json" | jq -r '.filename // empty')"
   else
-    warn "ROCm resolver failed for arch=$ROCM_ARCH; treating ROCm as changed"
+    warn "ROCm resolver failed or timed out for arch=$ROCM_ARCH; treating ROCm as changed"
   fi
 else
   warn "resolver not executable: $RESOLVE_ROCM_SCRIPT; treating ROCm as changed"

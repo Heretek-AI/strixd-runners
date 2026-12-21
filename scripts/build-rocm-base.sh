@@ -31,7 +31,6 @@ RESOLVE_ROCM_SCRIPT="${RESOLVE_ROCM_SCRIPT:-$SCRIPT_DIR/resolve-rocm-nightly.sh}
 ROCM_ARCH="${ROCM_ARCH:-gfx1151}"
 NFPM_CONFIG="${NFPM_CONFIG:-$REPO_ROOT/runners/rocm-nightly-gfx1151/nfpm.yaml}"
 DOCKERFILE_DIR="$REPO_ROOT/runners/rocm-nightly-gfx1151"
-DEFAULT_STAGING_DIR="$REPO_ROOT/build/rocm-rootfs"
 OUTPUT_DIR="${OUTPUT_DIR:-$REPO_ROOT/dist}"
 IMAGE="${IMAGE:-ghcr.io/heretek-ai/strixd-rocm-nightly-gfx1151}"
 NFPM_BIN="${NFPM_BIN:-nfpm}"
@@ -129,12 +128,12 @@ if [ "$push" = true ] && [ "$skip_oci" = true ]; then
 fi
 
 # --- Resolve ROCm version/URL (environment overrides win) ---
-if [ -z "${ROCM_VERSION:-}" ] || [ -z "${ROCM_TARBALL_URL:-}" ]; then
+# Only call the resolver when ROCM_VERSION is unset so a version override
+# never gets paired with a newer tarball URL from the resolver.
+if [ -z "${ROCM_VERSION:-}" ]; then
   [ -x "$RESOLVE_ROCM_SCRIPT" ] || die "resolver not executable: $RESOLVE_ROCM_SCRIPT"
   rocm_json="$("$RESOLVE_ROCM_SCRIPT" "$ROCM_ARCH")"
-  if [ -z "${ROCM_VERSION:-}" ]; then
-    ROCM_VERSION="$(printf '%s' "$rocm_json" | jq -r '.version // empty')"
-  fi
+  ROCM_VERSION="$(printf '%s' "$rocm_json" | jq -r '.version // empty')"
   if [ -z "${ROCM_TARBALL_URL:-}" ]; then
     ROCM_TARBALL_URL="$(printf '%s' "$rocm_json" | jq -r '.url // empty')"
   fi
@@ -156,7 +155,13 @@ case "$ROCM_TARBALL_URL" in
 *"-tests-"*) die "refusing -tests- tarball: $ROCM_TARBALL_URL" ;;
 esac
 
-IMAGE_TAG="${IMAGE_TAG:-$ROCM_VERSION}"
+if [ -z "${IMAGE_TAG:-}" ]; then
+  # OCI tags allow only [A-Za-z0-9_][A-Za-z0-9._-]{0,127}; map +/~ to -.
+  IMAGE_TAG="$(printf '%s' "$ROCM_VERSION" | sed -E 's/[^A-Za-z0-9._-]+/-/g' | cut -c1-128)"
+fi
+if [ "$skip_oci" = false ]; then
+  [[ "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || die "invalid OCI IMAGE_TAG: $IMAGE_TAG"
+fi
 log "ROCm version: $ROCM_VERSION"
 log "ROCm tarball: $ROCM_TARBALL_URL"
 log "OCI image:    $IMAGE:$IMAGE_TAG"
@@ -176,9 +181,8 @@ mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd -- "$OUTPUT_DIR" && pwd)"
 
 # --- OCI build (and staging the ROCm tree for packaging) ---
-mkdir -p "$DEFAULT_STAGING_DIR"
-DEFAULT_STAGING_DIR="$(cd -- "$DEFAULT_STAGING_DIR" && pwd)"
-staging_dir="$DEFAULT_STAGING_DIR"
+# Per-run staging dir avoids races when two invocations overlap.
+staging_dir="$workdir/rocm-rootfs"
 
 if [ "$skip_oci" = false ]; then
   if [ -n "${CONTAINER_ENGINE:-}" ]; then
@@ -216,10 +220,6 @@ if [ "$skip_oci" = false ]; then
   fi
 
   if [ "$skip_packages" = false ]; then
-    case "$staging_dir" in
-    "$REPO_ROOT"/build/rocm-rootfs) rm -rf -- "$staging_dir" ;;
-    *) die "refusing to replace unexpected staging dir: $staging_dir" ;;
-    esac
     mkdir -p "$staging_dir"
     container_id="$("$ENGINE" create "$IMAGE:$IMAGE_TAG")"
     log "Copying /opt/strixd/rocm/$ROCM_VERSION out of the built image ..."
@@ -239,10 +239,6 @@ else
   elif [ "$skip_packages" = false ]; then
     command -v curl >/dev/null 2>&1 || die "curl is required to download the ROCm tarball"
     command -v tar >/dev/null 2>&1 || die "tar is required to extract the ROCm tarball"
-    case "$staging_dir" in
-    "$REPO_ROOT"/build/rocm-rootfs) rm -rf -- "$staging_dir" ;;
-    *) die "refusing to replace unexpected staging dir: $staging_dir" ;;
-    esac
     mkdir -p "$staging_dir"
     log "Downloading and extracting ROCm tarball locally ..."
     curl --proto '=https' --proto-redir '=https' -fsSL "$ROCM_TARBALL_URL" | tar -xz -C "$staging_dir" --strip-components=1
@@ -257,8 +253,9 @@ if [ "$skip_packages" = false ]; then
   rendered_config="$workdir/nfpm.yaml"
   # nfpm expands ${VAR} only in `version:` and never uses ${VAR:-def}
   # syntax, and expands nothing in contents.src/dst (docs/NOTES.md).
-  # Render the effective config with the concrete version + staging path.
+  # Render the effective config with the concrete version + YAML-quoted staging path.
   python3 - "$NFPM_CONFIG" "$rendered_config" "$ROCM_VERSION" "$staging_dir" <<'PY'
+import json
 import pathlib
 import sys
 
@@ -267,8 +264,10 @@ text = pathlib.Path(src_path).read_text()
 text = text.replace("${ROCM_VERSION:-0.0.0}", version)
 text = text.replace("${ROCM_VERSION}", version)
 text = text.replace("$ROCM_VERSION", version)
-text = text.replace("./build/rocm-rootfs/", staging.rstrip("/") + "/")
-text = text.replace("./build/rocm-rootfs", staging.rstrip("/"))
+quoted_staging = json.dumps(staging.rstrip("/") + "/")
+quoted_staging_plain = json.dumps(staging.rstrip("/"))
+text = text.replace("./build/rocm-rootfs/", quoted_staging)
+text = text.replace("./build/rocm-rootfs", quoted_staging_plain)
 if "${ROCM_VERSION" in text or "$ROCM_VERSION" in text:
     sys.stderr.write("ERROR: unrendered ROCM_VERSION placeholder in nfpm config\n")
     sys.exit(1)
@@ -278,18 +277,25 @@ if version not in text:
 pathlib.Path(out_path).write_text(text)
 PY
 
+  pkg_stage="$workdir/packages"
+  mkdir -p "$pkg_stage"
+  produced_pkgs=()
   for packager in deb rpm; do
     log "Packaging .${packager} via nfpm ..."
-    "$NFPM_BIN" package -f "$rendered_config" -p "$packager" -t "$OUTPUT_DIR/"
+    pkg_dir="$pkg_stage/$packager"
+    mkdir -p "$pkg_dir"
+    "$NFPM_BIN" package -f "$rendered_config" -p "$packager" -t "$pkg_dir/"
+    pkg_file="$(find "$pkg_dir" -maxdepth 1 -type f -name "*.${packager}" -print -quit)"
+    [ -n "$pkg_file" ] || die "no .${packager} produced by nfpm"
+    dest="$OUTPUT_DIR/$(basename "$pkg_file")"
+    mv -f "$pkg_file" "$dest"
+    produced_pkgs+=("$dest")
   done
 
-  found_deb="$(find "$OUTPUT_DIR" -maxdepth 1 -name "*$ROCM_VERSION*.deb" -print -quit)"
-  found_rpm="$(find "$OUTPUT_DIR" -maxdepth 1 -name "*$ROCM_VERSION*.rpm" -print -quit)"
-  [ -n "$found_deb" ] || die "no .deb produced in $OUTPUT_DIR"
-  [ -n "$found_rpm" ] || die "no .rpm produced in $OUTPUT_DIR"
   log "Packages:"
-  log "  $found_deb"
-  log "  $found_rpm"
+  for pkg in "${produced_pkgs[@]}"; do
+    log "  $pkg"
+  done
 fi
 
 log "Done."
