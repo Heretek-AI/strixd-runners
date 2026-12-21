@@ -1,16 +1,26 @@
-# Catalog signing proposal (S-43) — identity pending confirmation
+# Catalog signing (S-43) — identity CONFIRMED 2026-12-21
 
-Status: **proposal only (2026-12-21)**. Per Depth-0 coordination,
-no signed catalog is published under a runners-only identity.
-This doc is the concrete proposal Depth-0 relays to the strixd
-lead (S-16, `Heretek-AI/strixd#41`) for confirmation as the single
-program signing identity. Implementation wiring in
-`nightly-build.yml` / `promote-verified.yml` lands only after
-that confirmation. The local harness
-(`scripts/sign-runners-json.sh`) is dry-run by default and refuses
-keyless signing until `SIGNED_CATALOG_IDENTITY_CONFIRMED=1`.
+Status: **confirmed 2026-12-21 by Depth-0/user decision** as the
+single program signing identity, per-workflow subjects variant:
+cosign 3.1.7 keyless `sign-blob --bundle` (SHA-pinned installer),
+issuer `https://token.actions.githubusercontent.com`, subjects
+`repo:Heretek-AI/strixd-runners:.github/workflows/nightly-build.yml@refs/heads/main`
+and `.../promote-verified.yml@refs/heads/main` (exact allowlist,
+independent revocation). Bundle is attached to dated nightly
+releases AND committed beside `runners.json`; promotion equality
+holds across report == nightly == signed manifest. Core S-16
+(strixd#41) uses the same identity pattern/bundle format
+(`release.yml` subject); Depth-0 relayed this confirmation to
+the strixd lead. Wiring landed in nightly-build/promote-verified
+(sign + self-verify before the bot commit; harness gate flipped:
+keyless allowed after explicit `--keyless`,
+`SIGNED_CATALOG_IDENTITY_CONFIRMED=0` kill-switch retained). The
+first real signed publish still waits for the first populated
+nightly channel (publication gate) — no publish is fabricated.
+The harness (`scripts/sign-runners-json.sh`) remains dry-run by
+default.
 
-## Proposed identity (keyless cosign / Sigstore)
+## Confirmed identity (keyless cosign / Sigstore)
 
 - Tool: cosign `sign-blob --bundle <file>.bundle <file>` (bundles
   only; no legacy `.sig`/`.crt` pair), Rekor transparency log
@@ -38,7 +48,7 @@ keyless signing until `SIGNED_CATALOG_IDENTITY_CONFIRMED=1`.
   (3.1.7: amd64 `51c91de4…`, arm64 `c84ae4e7…` — computed from
   the release artifacts, same house style as nfpm/actionlint).
 
-## What gets signed, and where (wiring plan, post-confirmation)
+## What gets signed, and where (wired 2026-12-21)
 
 1. Nightly publish job: after `check-publication-gate.py
    --require-populated` and the `runners.json` nightly updates,
@@ -59,23 +69,27 @@ keyless signing until `SIGNED_CATALOG_IDENTITY_CONFIRMED=1`.
    missing/mismatched bundle. Until core lands that, runners-side
    CI verifies any tracked bundle when present.
 
-## Harness behavior today (prep slice)
+## Harness behavior (post-confirmation)
 
 - Default: `--dry-run` prints the plan; nothing is signed.
 - `--key <private-key>`: local-key signing (tests/local only,
   empty transparency-log signing config; never for publication).
-- `--keyless`: refused unless
-  `SIGNED_CATALOG_IDENTITY_CONFIRMED=1`.
+- `--keyless`: signs with the confirmed identity;
+  `SIGNED_CATALOG_IDENTITY_CONFIRMED=0` is a kill-switch that
+  refuses both keyless signing and keyless verification.
 - `--verify` with `--verify-key <public-key>`: local verify
   (offline bundles: `--insecure-ignore-tlog=true`).
-- `--verify` keyless: refuses without explicit
-  `--identity-regexp` + `--issuer`; no identity is hardcoded.
+- `--verify` keyless: defaults to the confirmed per-workflow
+  allowlist regexp + GitHub Actions issuer (overridable via
+  `--identity-regexp`/`--issuer` or env).
 
-## Open questions for Depth-0 / strixd lead
+## Resolved by the 2026-12-21 confirmation
 
-1. Per-workflow subject allowlist (above) vs single repo-ref
-   subject?
-2. Does S-16 core signing use the same cosign version pin
-   (3.1.7) and bundle format, so one verifier serves both?
-3. Should the bundle also be attached to nightly releases (plan
-   above) or only committed beside `runners.json`?
+1. Per-workflow subject allowlist (not single repo-ref subject).
+2. Same cosign 3.1.7 pin and bundle format for core S-16.
+3. Bundle attached to nightly releases AND committed beside
+   `runners.json`.
+
+Remaining dependency: core verifier (S-16/S-43 core slice) lands
+in strixd; the first real signed publish waits for the first
+populated nightly channel.

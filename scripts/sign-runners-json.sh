@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Sign or verify runners.json with cosign (S-43 harness, prep slice).
+# Sign or verify runners.json with cosign (S-43).
 #
-# Safety posture (Depth-0 coordination, 2026-12-21): the catalog
-# signing identity is a cross-repo contract with strixd S-16 and is
-# NOT yet confirmed. This harness therefore:
+# The catalog signing identity is CONFIRMED (2026-12-21, Depth-0/
+# user decision; see docs/SIGNING.md): keyless cosign bundles,
+# issuer https://token.actions.githubusercontent.com, subjects
+# repo:Heretek-AI/strixd-runners:.github/workflows/<workflow>@
+# refs/heads/main for nightly-build.yml and promote-verified.yml.
+# This harness:
 #   * defaults to --dry-run (prints the plan, signs/verifies nothing);
-#   * supports local-key signing/verifying (tests and local dry runs
-#     only; never for publication);
-#   * refuses keyless signing unless SIGNED_CATALOG_IDENTITY_CONFIRMED=1
-#     is set by the calling workflow after Depth-0 confirmation;
-#   * refuses keyless verification without an explicit identity
-#     regexp + issuer (no identity is hardcoded here).
-# Publication workflows (nightly-build.yml, promote-verified.yml)
-# gain signing steps only after that confirmation; see
-# docs/SIGNING.md for the proposal and wiring plan.
+#   * supports local-key signing/verifying (tests only, never for
+#     publication);
+#   * signs keyless only when --keyless is passed explicitly
+#     (SIGNED_CATALOG_IDENTITY_CONFIRMED=0 acts as a kill-switch);
+#   * verifies keyless against the confirmed identity by default
+#     (overridable via --identity-regexp/--issuer or env).
 #
 # Usage:
 #   sign-runners-json.sh [options]
@@ -22,11 +22,11 @@
 #     --dry-run                print plan only (default when signing
 #                              is requested without --key/--keyless)
 #     --key <path>             sign with a local cosign private key (local/tests)
-#     --keyless                sign keyless via GitHub OIDC (gated, see above)
+#     --keyless                sign keyless via GitHub OIDC (kill-switch via env)
 #     --verify                 verify --file against --bundle
 #     --verify-key <path>      verify with a local cosign public key
-#     --identity-regexp <re>   expected keyless certificate identity (RE2)
-#     --issuer <url>           expected OIDC issuer for keyless verify
+#     --identity-regexp <re>   expected keyless identity (RE2; default: confirmed allowlist)
+#     --issuer <url>           expected OIDC issuer (default: GitHub Actions)
 #   COSIGN_BIN                 cosign binary (default: cosign)
 #   COSIGN_PASSWORD            local private-key password (env:// supported by cosign)
 set -euo pipefail
@@ -40,8 +40,8 @@ BUNDLE=""
 MODE="dry-run"
 sign_key=""
 verify_key=""
-identity_regexp=""
-issuer=""
+identity_regexp="${COSIGN_IDENTITY_REGEXP:-^repo:Heretek-AI/strixd-runners:\.github/workflows/(nightly-build|promote-verified)\.yml@refs/heads/main$}"
+issuer="${COSIGN_ISSUER:-https://token.actions.githubusercontent.com}"
 COSIGN_BIN="${COSIGN_BIN:-cosign}"
 
 die() {
@@ -109,7 +109,7 @@ done
 case "$MODE" in
 dry-run)
   printf 'dry-run: would sign %s -> %s (no signing performed)\n' "$FILE" "$BUNDLE"
-  printf 'dry-run: keyless publication signing requires SIGNED_CATALOG_IDENTITY_CONFIRMED=1 (see docs/SIGNING.md)\n'
+  printf 'dry-run: pass --keyless to sign (confirmed identity, see docs/SIGNING.md)\n'
   exit 0
   ;;
 sign-local)
@@ -125,19 +125,16 @@ sign-local)
   printf 'signed (local key): %s -> %s\n' "$FILE" "$BUNDLE"
   ;;
 sign-keyless)
-  [ "${SIGNED_CATALOG_IDENTITY_CONFIRMED:-0}" = "1" ] ||
-    die "keyless catalog signing is disabled until the S-43 identity is confirmed with Depth-0/strixd S-16 (set SIGNED_CATALOG_IDENTITY_CONFIRMED=1 only after confirmation)"
+  [ "${SIGNED_CATALOG_IDENTITY_CONFIRMED:-1}" != "0" ] ||
+    die "keyless catalog signing refused: SIGNED_CATALOG_IDENTITY_CONFIRMED=0 kill-switch is set"
   command -v "$COSIGN_BIN" >/dev/null 2>&1 || die "cosign not found (set COSIGN_BIN)"
   [ -f "$FILE" ] || die "catalog not found: $FILE"
   "$COSIGN_BIN" sign-blob --bundle "$BUNDLE" "$FILE" >/dev/null
   printf 'signed (keyless): %s -> %s\n' "$FILE" "$BUNDLE"
   ;;
 verify)
-  # Identity arguments are validated before tool presence so a
-  # missing identity fails with the actionable message everywhere.
-  if [ -z "$verify_key" ]; then
-    [ -n "$identity_regexp" ] || die "keyless verify requires --identity-regexp (no identity is hardcoded; confirmation pending)"
-    [ -n "$issuer" ] || die "keyless verify requires --issuer"
+  if [ -z "$verify_key" ] && [ "${SIGNED_CATALOG_IDENTITY_CONFIRMED:-1}" = "0" ]; then
+    die "keyless verify refused: SIGNED_CATALOG_IDENTITY_CONFIRMED=0 kill-switch is set"
   fi
   command -v "$COSIGN_BIN" >/dev/null 2>&1 || die "cosign not found (set COSIGN_BIN)"
   [ -f "$FILE" ] || die "catalog not found: $FILE"
@@ -148,7 +145,7 @@ verify)
     "$COSIGN_BIN" verify-blob --key "$verify_key" --bundle "$BUNDLE" \
       --insecure-ignore-tlog=true "$FILE"
   else
-    [ -n "$identity_regexp" ] || die "keyless verify requires --identity-regexp (no identity is hardcoded; confirmation pending)"
+    [ -n "$identity_regexp" ] || die "keyless verify requires --identity-regexp"
     [ -n "$issuer" ] || die "keyless verify requires --issuer"
     "$COSIGN_BIN" verify-blob --bundle "$BUNDLE" \
       --certificate-identity-regexp "$identity_regexp" \
