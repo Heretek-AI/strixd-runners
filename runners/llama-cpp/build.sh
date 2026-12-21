@@ -28,6 +28,10 @@
 #   NFPM_CONFIG          nfpm template (default: runners/llama-cpp/nfpm.yaml)
 #   OUTPUT_DIR           package output dir (default: <repo>/dist)
 #   LLAMA_BIN_DIR        prebuilt bin dir to package (--skip-oci only)
+#   PIN_ROCM_VERSION     ROCm version pinned in package dependencies
+#                        (default: resolved ROCM_VERSION; empty disables)
+#   UPSTREAM_REPO        GitHub repo for commit resolution (default: ggml-org/llama.cpp)
+#   UPSTREAM_COMMIT      full 40-hex upstream commit to build (cache input)
 #   PUSH=1               push the OCI tag (same as --push)
 set -euo pipefail
 
@@ -43,6 +47,11 @@ CONFIGURATION="${CONFIGURATION:-rocm-gfx1151}"
 UPSTREAM_REF="${UPSTREAM_REF:-}"
 ROCM_ARCH="${ROCM_ARCH:-gfx1151}"
 ROCM_VERSION="${ROCM_VERSION:-}"
+PIN_ROCM_VERSION="${PIN_ROCM_VERSION-__DEFAULT__}"
+_pin_explicit=false
+[ "$PIN_ROCM_VERSION" != "__DEFAULT__" ] && _pin_explicit=true
+UPSTREAM_REPO="${UPSTREAM_REPO:-ggml-org/llama.cpp}"
+UPSTREAM_COMMIT="${UPSTREAM_COMMIT:-}"
 ROCM_IMAGE="${ROCM_IMAGE:-}"
 BASE_IMAGE="${BASE_IMAGE:-}"
 LLAMA_BIN_DIR="${LLAMA_BIN_DIR:-}"
@@ -84,6 +93,10 @@ Options:
   --skip-oci              Skip the OCI build; smoke-check and package the
                           tree from --bin-dir / LLAMA_BIN_DIR instead
   --skip-packages         Skip .deb/.rpm packaging (OCI build only)
+  --upstream-commit <sha> Full 40-hex commit to build (default: resolve
+                          UPSTREAM_REF via the GitHub API; API-only ref)
+  --pin-rocm-version <v>  ROCm version pinned in package dependencies
+                          (default: resolved ROCM_VERSION; empty disables)
   -h, --help              Show this help
 
 Version rules: RUNNER_VERSION (env or --runner-version) wins as-is. If
@@ -99,7 +112,8 @@ OCI tags additionally map '+'/'~' and other invalid characters to '-'
 Environment: CONFIGURATION, UPSTREAM_REF, RUNNER_VERSION, ROCM_ARCH,
 ROCM_VERSION, ROCM_IMAGE, RESOLVE_ROCM_SCRIPT, BASE_IMAGE, IMAGE,
 IMAGE_TAG, CONTAINER_ENGINE, NFPM_BIN, NFPM_CONFIG, OUTPUT_DIR,
-LLAMA_BIN_DIR, PUSH=1.
+LLAMA_BIN_DIR, PIN_ROCM_VERSION, UPSTREAM_REPO, UPSTREAM_COMMIT,
+GITHUB_API_BASE, PUSH=1.
 EOF
 }
 
@@ -177,6 +191,30 @@ while [ "$#" -gt 0 ]; do
     ;;
   --bin-dir=*)
     LLAMA_BIN_DIR="${1#--bin-dir=}"
+    shift
+    ;;
+  --upstream-commit)
+    [ "$#" -ge 2 ] || {
+      echo "ERROR: --upstream-commit needs a value" >&2; exit 2
+    }
+    UPSTREAM_COMMIT="$2"
+    shift 2
+    ;;
+  --upstream-commit=*)
+    UPSTREAM_COMMIT="${1#--upstream-commit=}"
+    shift
+    ;;
+  --pin-rocm-version)
+    [ "$#" -ge 2 ] || {
+      echo "ERROR: --pin-rocm-version needs a value" >&2; exit 2
+    }
+    PIN_ROCM_VERSION="$2"
+    _pin_explicit=true
+    shift 2
+    ;;
+  --pin-rocm-version=*)
+    PIN_ROCM_VERSION="${1#--pin-rocm-version=}"
+    _pin_explicit=true
     shift
     ;;
   --output-dir)
@@ -301,6 +339,29 @@ if [ -n "$ROCM_VERSION" ]; then
   esac
 fi
 
+# --- ROCm pin version (package dependency constraint) ---
+# The native packages pin the ROCm nightly they were built against
+# (deb: (>= v); rpm: >= v). Default: the resolved ROCM_VERSION
+# (env/flag, else via the resolver -- see packaging below). An
+# explicit --pin-rocm-version= (empty) disables the pin.
+if [ "$_pin_explicit" = false ]; then
+  PIN_ROCM_VERSION="$ROCM_VERSION"
+fi
+if [ -n "$PIN_ROCM_VERSION" ]; then
+  [[ "$PIN_ROCM_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+~-]*$ ]] || die "invalid PIN_ROCM_VERSION: $PIN_ROCM_VERSION"
+  case "$PIN_ROCM_VERSION" in
+  *..* | *"-tests-"*) die "invalid PIN_ROCM_VERSION: $PIN_ROCM_VERSION" ;;
+  *) ;;
+  esac
+fi
+
+# --- Upstream commit (Docker layer cache input) ---
+# Resolved in the OCI path below (API-only ref; timeout-wrapped,
+# exit status preserved). Validated here when explicitly given.
+if [ -n "$UPSTREAM_COMMIT" ]; then
+  [[ "$UPSTREAM_COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "invalid UPSTREAM_COMMIT: $UPSTREAM_COMMIT (expected 40 lowercase hex chars)"
+fi
+
 # --- OCI tag ---
 if [ -z "$IMAGE_TAG" ]; then
   # OCI tags allow only [A-Za-z0-9_][A-Za-z0-9._-]{0,127}; map +/~ to -.
@@ -414,11 +475,46 @@ if [ "$skip_oci" = false ]; then
   fi
   log "Base image:     $resolved_base_image"
 
+  # Pin version follows the resolved ROCm version when defaulted.
+  if [ "$_pin_explicit" = false ]; then
+    PIN_ROCM_VERSION="$ROCM_VERSION"
+  fi
+  if [ -n "$PIN_ROCM_VERSION" ]; then
+    log "ROCm pin:       $PIN_ROCM_VERSION"
+  else
+    log "ROCm pin:       <disabled>"
+  fi
+
+  # Resolve the upstream commit (cache input for the clone layer).
+  # API-only ref: resolves UPSTREAM_REF or the default-branch HEAD;
+  # empty ref = HEAD. The resolved SHA is passed as a build arg so
+  # Docker invalidates the source layer exactly when it changes.
+  if [ "$skip_packages" = false ] || [ "$skip_oci" = false ]; then
+    command -v curl >/dev/null 2>&1 || die "curl is required to resolve UPSTREAM_COMMIT"
+    command -v timeout >/dev/null 2>&1 || die "timeout is required but not found in PATH"
+    api_base="$(printf '%s' "${GITHUB_API_BASE:-https://api.github.com}" | sed 's:/*$::')"
+    resolve_ref="${UPSTREAM_REF:-HEAD}"
+    api_url="$api_base/repos/$UPSTREAM_REPO/commits/$resolve_ref"
+    log "Resolving upstream commit: $UPSTREAM_REPO@$resolve_ref"
+    if ! commit_resp="$(timeout 30 curl --proto '=https' --proto-redir '=https' --max-time 30 -fsSL -H 'Accept: application/vnd.github+json' "$api_url")"; then
+      die "could not resolve upstream commit for $UPSTREAM_REPO@$resolve_ref ($api_url)"
+    fi
+    resolved_commit="$(printf '%s' "$commit_resp" | jq -r '.sha // empty')"
+    [ -n "$resolved_commit" ] || die "could not parse upstream commit SHA from API response"
+    [[ "$resolved_commit" =~ ^[0-9a-f]{40}$ ]] || die "invalid upstream commit SHA: $resolved_commit"
+    if [ -n "$UPSTREAM_COMMIT" ] && [ "$UPSTREAM_COMMIT" != "$resolved_commit" ]; then
+      die "UPSTREAM_COMMIT ($UPSTREAM_COMMIT) does not match resolved $UPSTREAM_REPO@$resolve_ref ($resolved_commit)"
+    fi
+    UPSTREAM_COMMIT="$resolved_commit"
+    log "Upstream commit: $UPSTREAM_COMMIT"
+  fi
+
   build_args=(
     --build-arg "CONFIGURATION=$CONFIGURATION"
     --build-arg "BASE_IMAGE=$resolved_base_image"
     --build-arg "UPSTREAM_REF=$UPSTREAM_REF"
     --build-arg "RUNNER_VERSION=$RUNNER_VERSION"
+    --build-arg "UPSTREAM_COMMIT=$UPSTREAM_COMMIT"
   )
 
   log "Building OCI image with $ENGINE ..."
@@ -463,13 +559,13 @@ if [ "$skip_packages" = false ]; then
   # the concrete version + YAML-quoted staging path, replacing the
   # whole src scalar. For vulkan, drop the ROCm base dependency: the
   # vulkan Runner does not use ROCm; the rocm-gfx1151 Runner must keep it.
-  python3 - "$NFPM_CONFIG" "$rendered_config" "$RUNNER_VERSION" "$staging_bin" "$CONFIGURATION" <<'PY'
+  python3 - "$NFPM_CONFIG" "$rendered_config" "$RUNNER_VERSION" "$staging_bin" "$CONFIGURATION" "$PIN_ROCM_VERSION" <<'PY'
 import json
 import pathlib
 import re
 import sys
 
-src_path, out_path, version, staging, configuration = sys.argv[1:6]
+src_path, out_path, version, staging, configuration, pin_rocm_version = sys.argv[1:7]
 text = pathlib.Path(src_path).read_text()
 text = text.replace("${RUNNER_VERSION:-0.1.0}", version)
 text = text.replace("${RUNNER_VERSION}", version)
@@ -485,39 +581,99 @@ if n1 + n2 == 0:
 # replaces the base depends list): build each packager's list from the
 # template's base depends and any existing overrides.depends, then add
 # the required runtime deps (Vulkan loader for vulkan; OpenMP runtime
-# for both -- GGML_OPENMP defaults ON upstream). An existing overrides
+# for both -- GGML_OPENMP defaults ON upstream; the ROCm nightly is
+# pinned to pin_rocm_version for rocm-gfx1151 when one is given). An existing overrides
 # mapping is merged in place (unrelated packager settings preserved,
 # no duplicate top-level keys); one is created only when absent.
+def _strip_props(raw):
+    # Drop leading YAML anchor/tag property tokens (&anchor, !tag).
+    toks = raw.strip().split()
+    k = 0
+    while k < len(toks) and (toks[k].startswith("&") or toks[k].startswith("!")):
+        k += 1
+    return " ".join(toks[k:])
+
+
+def _indent_of(line):
+    return len(line) - len(line.lstrip(" "))
+
+
 def _top_key_range(lines, name):
     start = None
     for i, ln in enumerate(lines):
-        if re.match(r"^" + re.escape(name) + r":($|\s)", ln):
+        if re.match(r"^" + re.escape(name) + r"\s*:($|\s)", ln):
             start = i
             break
     if start is None:
         return None
     end = len(lines)
     for j in range(start + 1, len(lines)):
-        if re.match(r"^[A-Za-z0-9_-]+:($|\s)", lines[j]):
+        if re.match(r"^[A-Za-z0-9_-]+\s*:($|\s)", lines[j]):
             end = j
             break
     return start, end
 
 
+def _split_flow_items(inner):
+    # Split a flow sequence on top-level commas, respecting quotes
+    # and bracket depth so quoted constraints with commas survive.
+    items, cur, depth, quote = [], [], 0, None
+    k = 0
+    while k < len(inner):
+        ch = inner[k]
+        if quote:
+            cur.append(ch)
+            if ch == quote:
+                if quote == "'" and k + 1 < len(inner) and inner[k + 1] == "'":
+                    cur.append(inner[k + 1])
+                    k += 1
+                else:
+                    quote = None
+            elif ch == "\\" and quote == '"' and k + 1 < len(inner):
+                cur.append(inner[k + 1])
+                k += 1
+        elif ch in "\"'":
+            quote = ch
+            cur.append(ch)
+        elif ch in "[(":
+            depth += 1
+            cur.append(ch)
+        elif ch in "])":
+            depth -= 1
+            cur.append(ch)
+        elif ch == "," and depth == 0:
+            items.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        k += 1
+    items.append("".join(cur))
+    out = []
+    for x in items:
+        x = x.strip()
+        if not x:
+            continue
+        if len(x) >= 2 and x[0] in "\"'" and x[-1] == x[0]:
+            body = x[1:-1]
+            if x[0] == '"':
+                body = body.replace('\\"', '"').replace("\\\\", "\\")
+            else:
+                body = body.replace("''", "'")
+            out.append(body)
+        else:
+            out.append(x)
+    return out
+
+
 def _parse_list(lines, i, item_indent):
-    m = re.match(r"^\s*[A-Za-z0-9_-]+:\s*(.*)$", lines[i])
-    inline = m.group(1).strip() if m else ""
+    m = re.match(r"^\s*[A-Za-z0-9_-]+\s*:\s*(.*)$", lines[i])
+    inline = _strip_props(m.group(1)) if m else ""
     if inline.startswith("[") and inline.endswith("]"):
         inner = inline[1:-1].strip()
-        items = (
-            [x.strip().strip("\"'") for x in inner.split(",") if x.strip()]
-            if inner
-            else []
-        )
-        return items, i + 1
+        return (_split_flow_items(inner) if inner else []), i + 1
     items = []
     j = i + 1
-    pat = re.compile(r"^" + " " * item_indent + r"-\s*(.+?)\s*$")
+    pat = re.compile(r"^ *- +(.+?)\s*$")
     while j < len(lines):
         stripped = lines[j].strip()
         if not stripped or stripped.startswith("#"):
@@ -525,6 +681,9 @@ def _parse_list(lines, i, item_indent):
             continue
         mm = pat.match(lines[j])
         if not mm:
+            # Block list ends at the first non-item content line;
+            # j stays on that line (sibling key, dedent, ...) so the
+            # caller reconstructs the exact original range.
             break
         val = mm.group(1).strip()
         if " #" in val:
@@ -570,34 +729,59 @@ if configuration == "vulkan":
     _required = {"deb": ["libvulkan1", "libgomp1"], "rpm": ["vulkan-loader", "libgomp"]}
 else:
     _effective_base = list(_base_deps)
-    if not any(_is_rocm_dep(d) for d in _effective_base):
-        sys.stderr.write(
-            "ERROR: rocm-gfx1151 config must depend on strixd-rocm-nightly-gfx1151\n"
-        )
-        sys.exit(1)
-    _required = {"deb": ["libgomp1"], "rpm": ["libgomp"]}
+    # Pin the ROCm nightly the Runner was built against (nfpm forms
+    # verified: deb "name (>= v)", rpm "name >= v"): appended after the
+    # template deps so an explicitly constrained template entry would
+    # still be present alongside the pin.
+    if pin_rocm_version:
+        _pin_deb = "strixd-rocm-nightly-gfx1151 (>= " + pin_rocm_version + ")"
+        _pin_rpm = "strixd-rocm-nightly-gfx1151 >= " + pin_rocm_version
+    else:
+        _pin_deb = _pin_rpm = "strixd-rocm-nightly-gfx1151"
+    _required = {"deb": [_pin_deb, "libgomp1"], "rpm": [_pin_rpm, "libgomp"]}
 _existing = {"deb": [], "rpm": []}
 _ov_rng = _top_key_range(_lines, "overrides")
+_ov_indent = None
 if _ov_rng is not None:
     _s, _e = _ov_rng
+    # Packager keys sit one level under overrides:; the level width
+    # varies (2 or 4 spaces in practice), so infer it from the first
+    # non-comment child instead of assuming a fixed indent.
+    _ov_indent = _indent_of(_lines[_s]) + 2
+    for _i in range(_s + 1, _e):
+        _stripped = _lines[_i].strip()
+        if not _stripped or _stripped.startswith("#"):
+            continue
+        _ov_indent = _indent_of(_lines[_i])
+        break
     for _packager in ("deb", "rpm"):
         _head = None
         for _i in range(_s + 1, _e):
-            if re.match(r"^  " + _packager + r":($|\s)", _lines[_i]):
+            _stripped = _lines[_i].strip()
+            if not _stripped or _stripped.startswith("#"):
+                continue
+            if _indent_of(_lines[_i]) > _ov_indent:
+                continue
+            _hm = re.match(r"^([A-Za-z0-9_-]+)\s*:($|\s)", _stripped)
+            if _hm and _hm.group(1).lower() == _packager:
                 _head = _i
                 break
         if _head is None:
             continue
         _sec_end = _e
         for _j in range(_head + 1, _e):
-            if _lines[_j].strip().startswith("#"):
+            _stripped = _lines[_j].strip()
+            if not _stripped or _stripped.startswith("#"):
                 continue
-            if re.match(r"^  \S", _lines[_j]) or re.match(r"^\S", _lines[_j]):
+            if _indent_of(_lines[_j]) <= _ov_indent:
                 _sec_end = _j
                 break
         for _i in range(_head + 1, _sec_end):
-            if re.match(r"^    depends:($|\s)", _lines[_i]):
-                _existing[_packager], _ = _parse_list(_lines, _i, 6)
+            _stripped = _lines[_i].strip()
+            if not _stripped or _stripped.startswith("#"):
+                continue
+            if re.match(r"^depends\s*:($|\s)", _stripped):
+                _existing[_packager], _ = _parse_list(_lines, _i, 0)
                 break
 _final = {}
 for _p in ("deb", "rpm"):
@@ -605,6 +789,15 @@ for _p in ("deb", "rpm"):
     if configuration == "vulkan":
         _combined = [d for d in _combined if not _is_rocm_dep(d)]
     _final[_p] = _dedupe(_combined)
+# ROCm gate on the FINAL per-packager lists: a dep present only in
+# overrides (or supplied by the pin) still satisfies rocm-gfx1151.
+if configuration == "rocm-gfx1151" and not any(
+    _is_rocm_dep(d) for d in _final["deb"]
+) and not any(_is_rocm_dep(d) for d in _final["rpm"]):
+    sys.stderr.write(
+        "ERROR: rocm-gfx1151 config must depend on strixd-rocm-nightly-gfx1151\n"
+    )
+    sys.exit(1)
 if _base_rng is None:
     _lines = _lines + _render_list(0, "depends", _effective_base, 2)
 else:
@@ -625,19 +818,33 @@ else:
     _sections = {}
     _i = _s + 1
     while _i < _e:
-        _m = re.match(r"^  ([A-Za-z0-9_-]+):($|\s)", _lines[_i])
-        if _m:
-            _sec_end = _e
-            for _j in range(_i + 1, _e):
-                if _lines[_j].strip().startswith("#"):
-                    continue
-                if re.match(r"^  \S", _lines[_j]) or re.match(r"^\S", _lines[_j]):
-                    _sec_end = _j
-                    break
-            _sections[_m.group(1)] = (_i, _sec_end)
-            _i = _sec_end
-        else:
+        _stripped = _lines[_i].strip()
+        if not _stripped or _stripped.startswith("#"):
             _i += 1
+            continue
+        if _indent_of(_lines[_i]) <= _ov_indent:
+            _m = re.match(r"^([A-Za-z0-9_-]+)\s*:($|\s)", _stripped)
+            if _m:
+                _sec_end = _e
+                for _j in range(_i + 1, _e):
+                    _s2 = _lines[_j].strip()
+                    if not _s2 or _s2.startswith("#"):
+                        continue
+                    if _indent_of(_lines[_j]) <= _ov_indent:
+                        _sec_end = _j
+                        break
+                _nm = _m.group(1)
+                if _nm.lower() in ("deb", "rpm"):
+                    _nm = _nm.lower()
+                if _nm in _sections:
+                    sys.stderr.write(
+                        "ERROR: duplicate overrides section '" + _nm + "' in nfpm config\n"
+                    )
+                    sys.exit(1)
+                _sections[_nm] = (_i, _sec_end)
+                _i = _sec_end
+                continue
+        _i += 1
     def _flow_header_value(raw):
         # Strip leading YAML anchor/tag properties (&anchor, !tag,
         # !!str) and comments; only a remaining { or [ value is an
@@ -651,14 +858,14 @@ else:
             return ""
         return rest
 
-    _ov_head_val = re.match(r"^overrides:\s*(.*)$", _lines[_s])
+    _ov_head_val = re.match(r"^overrides\s*:\s*(.*)$", _lines[_s])
     if _ov_head_val and _flow_header_value(_ov_head_val.group(1))[:1] in ("{", "["):
         sys.stderr.write(
             "ERROR: flow-style overrides mapping in nfpm config is unsupported; use block style\n"
         )
         sys.exit(1)
     for _nm, _rng2 in _sections.items():
-        _hv = re.match(r"^  [A-Za-z0-9_-]+:\s*(.*)$", _lines[_rng2[0]])
+        _hv = re.match(r"^[A-Za-z0-9_-]+\s*:\s*(.*)$", _lines[_rng2[0]].strip())
         if _hv and _flow_header_value(_hv.group(1))[:1] in ("{", "["):
             sys.stderr.write(
                 "ERROR: flow-style overrides." + _nm + " mapping in nfpm config is unsupported; use block style\n"
@@ -668,28 +875,47 @@ else:
     for _name in sorted(_sections, key=lambda n: _sections[n][0]):
         _hs, _he = _sections[_name]
         _sec = _lines[_hs:_he]
+        if _name in ("deb", "rpm"):
+            # Normalize packager header case (Deb: -> deb:) so nfpm
+            # sees the section; indent and any anchor are preserved.
+            _hm2 = re.match(r"^(\s*)[A-Za-z0-9_-]+(.*)$", _sec[0])
+            if _hm2:
+                _sec[0] = _hm2.group(1) + _name + _hm2.group(2)
         if _name in _final:
             _dep_rel = None
+            _key_indent = _ov_indent + 2
             for _k in range(1, len(_sec)):
-                if re.match(r"^    depends:($|\s)", _sec[_k]):
+                _s2 = _sec[_k].strip()
+                if not _s2 or _s2.startswith("#"):
+                    continue
+                if re.match(r"^depends\s*:($|\s)", _s2):
                     _dep_rel = _k
+                    _key_indent = _indent_of(_sec[_k])
                     break
             if _dep_rel is None:
                 _sec = (
-                    [_sec[0]] + _render_list(4, "depends", _final[_name], 6) + _sec[1:]
+                    [_sec[0]]
+                    + _render_list(
+                        _key_indent, "depends", _final[_name], _key_indent + 2
+                    )
+                    + _sec[1:]
                 )
             else:
-                _, _vend = _parse_list(_lines, _hs + _dep_rel, 6)
+                _, _vend = _parse_list(_lines, _hs + _dep_rel, 0)
                 _sec = (
                     _sec[:_dep_rel]
-                    + _render_list(4, "depends", _final[_name], 6)
+                    + _render_list(
+                        _key_indent, "depends", _final[_name], _key_indent + 2
+                    )
                     + _sec[_vend - _hs :]
                 )
         _new_block += _sec
     for _p in ("deb", "rpm"):
         if _p not in _sections:
-            _new_block.append("  " + _p + ":")
-            _new_block += _render_list(4, "depends", _final[_p], 6)
+            _new_block.append(" " * _ov_indent + _p + ":")
+            _new_block += _render_list(
+                _ov_indent + 2, "depends", _final[_p], _ov_indent + 4
+            )
     _lines = _lines[:_s] + _new_block + _lines[_e:]
 text = "\n".join(_lines) + "\n"
 if "${RUNNER_VERSION" in text or "$RUNNER_VERSION" in text:
@@ -698,7 +924,10 @@ if "${RUNNER_VERSION" in text or "$RUNNER_VERSION" in text:
 if "./build/llama-cpp/bin" in text:
     sys.stderr.write("ERROR: unrendered staging path placeholder in nfpm config\n")
     sys.exit(1)
-if version not in text:
+_version_field = re.search(
+    r"(?m)^version\s*:\s*\"?([^\s\"]+)\"?", text
+)
+if not _version_field or _version_field.group(1) != version:
     sys.stderr.write("ERROR: Runner version missing from rendered nfpm config\n")
     sys.exit(1)
 pathlib.Path(out_path).write_text(text)
