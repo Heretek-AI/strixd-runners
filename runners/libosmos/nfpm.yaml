@@ -7,7 +7,7 @@ priority: optional
 maintainer: "Heretek-AI <maintainers@heretek-ai.org>"
 description: "libosmos deterministic C/HIP inference Engine Runner for AMD Strix Halo (gfx1151)."
 homepage: "https://github.com/mrsirg97-rgb/libosmos"
-license: "Apache-2.0"
+license: "MIT"
 depends:
   - strixd-rocm-nightly-gfx1151
 

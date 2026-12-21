@@ -352,3 +352,144 @@ project at `UPSTREAM_REF` (empty = default branch HEAD).
   block (e.g. under an anchored `deb: &common` header) no
   longer truncates the section and drops the declared
   dependencies; verified for both packagers.
+
+## R3 — upstream `libosmos` build system (verified by reading, 2026-12-21)
+
+Verified against a shallow clone of `mrsirg97-rgb/libosmos` at HEAD
+`875c8b419a32` (merge of PR #152); paths below are relative to that
+upstream tree. The Runner `Dockerfile` clones the same upstream
+project at `UPSTREAM_REF` (empty = default branch HEAD).
+
+- Build system: GNU `make` only — no CMake is involved in the
+  `serve`/`api` targets (`Makefile:195,168` build them; the only
+  `cmake` mention in the tree is a comment for an unrelated
+  requant tool at `Makefile:178`). `serve` links the HIP child
+  `osmos-serve` with `$(HIPCC)` (`Makefile:140-142`); `api` links
+  the host-only frontend `osmos-api` with plain `gcc`
+  (`Makefile:165-167`) over the pure-C library in `libosmos.a`
+  (`Makefile:55,60-61`). `osmos-api` therefore has no HIP linkage
+  of its own: at serving time it execs `osmos-serve`, located next
+  to itself via `/proc/self/exe` (`tools/api/main.c:216-219`), so
+  the Runner ships both binaries in the same bin directory
+  (`Makefile:134` sets `SERVE := bin/osmos-serve`; `Makefile:159`
+  sets `API := bin/osmos-api`).
+- The `HIP_ARCH` knob is load-bearing, `AMDGPU_TARGETS` is not
+  read: `Makefile:51` defaults `HIP_ARCH ?= gfx1151` and passes it
+  as `--offload-arch=$(HIP_ARCH)` to every `hipcc` compile
+  (`Makefile:107,121,128`), while a grep of the upstream tree for
+  `AMDGPU_TARGETS` returns no hits. The Runner `Dockerfile` sets
+  `HIP_ARCH=gfx1151` explicitly (and also exports
+  `AMDGPU_TARGETS=gfx1151` for any tool that reads it). The ROCm
+  location is the `ROCM` variable (`Makefile:44`, default
+  `/opt/rocm`): `HIPCC := $(ROCM)/bin/hipcc` (`Makefile:45`) and
+  `HIP_RUNPATH` embeds `-Wl,-rpath,$(ROCM)/lib` (`Makefile:50`),
+  so the Runner passes `ROCM=/opt/strixd/rocm/current` — the
+  nightly base sets `ROCM_PATH=/opt/strixd/rocm/current`. The HIP
+  child also links `-lhsa-runtime64` (`Makefile:142`) and a
+  `-no-pie` link flag via `HIP_RUNPATH` (`Makefile:48-50`); both
+  come from the Makefile, not from the Runner.
+- Submodule: `third_party/libevt` is a git submodule
+  (`.gitmodules` → `mrsirg97-rgb/libevt`, recorded at
+  `32988ad4a854` in the clone) whose sources are built into
+  `libosmos.a` (`Makefile:22-24`). A plain `git clone` leaves
+  the submodule directory empty, so the `Dockerfile` runs
+  `git submodule update --init` after cloning (verified against
+  a local git mock: the init checks out the recorded commit).
+  `Makefile:98`
+  additionally reads `third_party/stb` (committed in-tree, not a
+  submodule).
+- Flags and libraries: host `CFLAGS` is
+  `-Wall -Wextra -Werror -Iinclude -Isrc/model -Isrc/mem -O2 -g`
+  (`Makefile:4`); `LDLIBS := -lpthread -lm` (`Makefile:5`). The
+  HIP objects compile with `-O2 -ffp-contract=off --offload-arch=`
+  (`Makefile:107`). No `-fopenmp`, `hipblas`, or `rocblas`
+  anywhere in `Makefile`/`cuda.mk`/`src`/`include`/`kernels`/
+  `tools` (verified by grep); NPU/XRT support is opt-in via
+  `NPU=1` (`Makefile:27-34`) and stays off. The HIP runtime
+  libraries the child needs (`libamdhip64`, `libhsa-runtime64`)
+  come from the ROCm nightly base package, exactly like R2.
+- `--help`/`--version`: `tools/api/cli.c:96-99` parses both flags;
+  `tools/api/main.c:189-198` prints the usage text / `osmos
+  <OSMOS_VERSION>` and exits 0 before any Engine child is spawned,
+  so `osmos-api --help` is a safe smoke check that needs no GPU
+  (`include/osmos/version.h` defines the upstream release
+  string). The Runner `CMD` is `osmos-api --help`.
+- Apt build prerequisites (from the Makefile's tools/flags only):
+  `gcc`/`make` via `build-essential`, `git` (clone),
+  `file`/`python3` (smoke/render), `passwd` (non-root user), plus
+  `ca-certificates`. No `cmake`: upstream has no CMake build for
+  these targets (the only `cmake` reference is the unrelated
+  requant comment above — see the build-system bullet).
+
+## R3 — configuration, version, and base-image decisions (2026-12-21)
+
+- Single configuration: `libosmos` is fixed `rocm-gfx1151` — there
+  is no `vulkan` configuration for this Engine (no Vulkan build
+  exists upstream; the HIP child is the only GPU path). So unlike
+  R2 there is no `--configuration` flag and no Vulkan branch in
+  the renderer: `CONFIGURATION` is hard-set and the default OCI
+  tag is `<sanitized-version>-rocm-gfx1151`. Explicit `--tag`
+  values are unchanged.
+- Base image: Docker cannot select `FROM` conditionally, so
+  `build.sh` resolves `BASE_IMAGE` fully and passes it as a build
+  arg (default in the `Dockerfile`: `ubuntu:24.04`). That is
+  `ROCM_IMAGE` if set, else an explicit `BASE_IMAGE`, else
+  `ghcr.io/heretek-ai/strixd-rocm-nightly-gfx1151:<tag>` where the
+  tag is the sanitized `ROCM_VERSION` (resolved live via
+  `scripts/resolve-rocm-nightly.sh` under `timeout 120` when
+  neither is set, exit status preserved — never masked).
+- Depends: both packagers declare only
+  `strixd-rocm-nightly-gfx1151` (already in the checked-in
+  template base `depends:`). Per-packager `overrides.depends`
+  replace the base list under `nfpm` 2.49.2, so the renderer
+  repeats the ROCm base dependency in each packager's merged list
+  (verified merge logic reused from R2: base deps + existing
+  overrides + required deps, deduped; blank/comment lines skipped;
+  flow-style `overrides:` headers rejected clearly, anchors
+  allowed). No other runtime deps are declared: verified upstream
+  linkage needs none beyond the ROCm base (no OpenMP → no
+  `libgomp1`/`libgomp`; no `hipblas`/`rocblas`; `pthread`/`m` are
+  part of the base system C library on Ubuntu 24.04/Fedora).
+  Inventing deps without evidence was avoided.
+- Runner version derivation/sanitization is identical to R2 (`--upstream-ref vX` → strip `v`; only one override set resolves the
+  other; whitespace/`/`/`\`/leading-non-digit/`..` rejected).
+- `--skip-oci` path: `--bin-dir`/`LIBOSMOS_BIN_DIR` supplies a
+  prebuilt bin tree holding `osmos-api`; the smoke check is ELF
+  (`file`) + `ldd` (no `not found`; a static `not a dynamic
+  executable` is OK) + `osmos-api --help` (`timeout`-wrapped).
+  When an `osmos-serve` sibling is present it gets the same
+  ELF/`ldd` checks (no `--help` run); when absent the frontend-only
+  tree is packaged with a warning (the full OCI path always ships
+  both and requires both). Package outputs land in
+  `OUTPUT_DIR/rocm-gfx1151/` (found via `find` in per-run
+  directories, moved in — never constructed from the raw version).
+- CI note for R6: the real OCI build needs the nightly base image
+  published (same sequencing constraint as R2); the `--skip-oci`
+  stub path is the locally verifiable one.
+
+## R3 — Verification performed (2026-12-21)
+
+- `shellcheck runners/libosmos/build.sh` exits 0;
+  `./runners/libosmos/build.sh --help` exits 0 and the help text
+  matches the implemented flags.
+- Stub packaging with `nfpm` 2.49.2 (`--skip-oci --bin-dir <stub>`
+  with a stub ELF `osmos-api` — a copy of the system `true`, which
+  exits 0 on `--help`) produced `.deb` and `.rpm` under
+  `<out>/rocm-gfx1151/`. Inspected with `ar`/`tar` for the `.deb`
+  and `rpm --requires`/`rpm2cpio` for the `.rpm`: both carry
+  `Depends`/`Requires: strixd-rocm-nightly-gfx1151`, and the
+  payload lands at `/opt/strixd/runners/libosmos/bin/osmos-api`
+  (plus `osmos-serve` when the stub tree provides it).
+- Bad inputs verified non-zero: unknown flag (exit 2), bad
+  version (exit 1), `--skip-oci` without `--bin-dir`/
+  `LIBOSMOS_BIN_DIR` (exit 1), and an over-length version OCI tag
+  rejected (exit 1).
+- `docker build --check runners/libosmos` passes (Dockerfile lint
+  only; no build was run).
+- Not verified: a real OCI build (full ROCm base pull plus the
+  upstream `make serve api` compile, including the submodule
+  fetch and the in-image `--help` smoke) was not run — only the
+  stub packaging path, upstream source reading, and Dockerfile
+  lint were exercised locally. A real OCI build remains for R6 CI
+  verification, together with an `ldd` capture of the real
+  `osmos-serve` child.
