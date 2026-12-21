@@ -82,6 +82,111 @@ def find_target(manifest: dict, target_id: str) -> dict:
     raise die(f"unknown runner id: {target_id}")
 
 
+def _resolve_input_path(raw_path: str) -> Path:
+    """Resolve ``raw_path`` relative to the current directory.
+
+    The updater is a local CLI used from a checkout or CI workspace;
+    anchoring the input to that workspace makes the accepted file
+    boundary explicit instead of following an arbitrary path supplied
+    by a caller.
+    """
+    base = Path.cwd().resolve()
+    candidate = (base / raw_path).resolve()
+    if not candidate.is_relative_to(base):
+        raise die(
+            f"refusing to access a path outside the working directory: {raw_path}"
+        )
+    return candidate
+
+
+def _load_manifest(path: Path) -> dict:
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise die(f"runners.json not found: {path}")
+    except json.JSONDecodeError as exc:
+        raise die(f"runners.json is not valid JSON: {path}: {exc}")
+    if not isinstance(manifest, dict):
+        raise die("runners.json top level must be a JSON object")
+    return manifest
+
+
+def _promoted_entry(channels: dict, target_id: str) -> dict:
+    nightly = channels.get("nightly")
+    if not isinstance(nightly, dict) or not nightly:
+        raise die(f"target {target_id} has no populated nightly entry to promote")
+    # Re-validate the copied triple: the updater never promotes bytes
+    # the sibling core validator would reject, even when runners.json
+    # was hand-edited into a bad state.
+    validate_version(nightly.get("version") or "")
+    validate_url(nightly.get("url") or "")
+    validate_sha256(nightly.get("sha256") or "")
+    for key in ("version", "url", "sha256"):
+        if not isinstance(nightly.get(key), str) or not nightly.get(key):
+            raise die(
+                f"nightly entry for {target_id} lacks a usable {key}; cannot promote"
+            )
+    return {
+        "version": nightly["version"],
+        "url": nightly["url"],
+        "sha256": nightly["sha256"],
+    }
+
+
+def _explicit_entry(args, channels: dict, target_id: str) -> dict:
+    explicit = {
+        "version": args.version,
+        "url": args.url,
+        "sha256": args.sha256,
+    }
+    for key, value in explicit.items():
+        if not value:
+            raise die(
+                f"--{key} is required (or env) for a direct {args.channel} update"
+            )
+    validate_version(explicit["version"])
+    validate_url(explicit["url"])
+    validate_sha256(explicit["sha256"])
+    entry = {
+        "version": explicit["version"],
+        "url": explicit["url"],
+        "sha256": explicit["sha256"],
+    }
+    if args.channel == "verified" and not args.force:
+        nightly = channels.get("nightly")
+        if not isinstance(nightly, dict):
+            raise die(
+                f"verified update for {target_id} requires an existing nightly "
+                "entry (or --force)"
+            )
+        for key in ("version", "url", "sha256"):
+            if nightly.get(key) != entry[key]:
+                raise die(
+                    f"verified {key} does not match nightly for {target_id}; "
+                    "promote exactly what is gated (or pass --force)"
+                )
+    return entry
+
+
+def _write_manifest_atomically(manifest: dict, path: Path) -> None:
+    text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".runners-json.", dir=str(path.parent or ".")
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Atomically update one channel entry in runners.json."
@@ -110,15 +215,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.channel:
         raise die("--channel (or CHANNEL) is required")
 
-    path = Path(args.file)
-    try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise die(f"runners.json not found: {path}")
-    except json.JSONDecodeError as exc:
-        raise die(f"runners.json is not valid JSON: {path}: {exc}")
-    if not isinstance(manifest, dict):
-        raise die("runners.json top level must be a JSON object")
+    path = _resolve_input_path(args.file)
+    manifest = _load_manifest(path)
 
     target = find_target(manifest, args.id)
     channels = target.get("channels")
@@ -134,74 +232,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.channel == "verified" and not any_explicit:
         # Promotion path: copy nightly exactly (same version/url/sha256).
-        nightly = channels.get("nightly")
-        if not isinstance(nightly, dict) or not nightly:
-            raise die(f"target {args.id} has no populated nightly entry to promote")
-        # Re-validate the copied triple: the updater never promotes
-        # bytes the sibling core validator would reject, even when
-        # runners.json was hand-edited into a bad state.
-        validate_version(nightly.get("version") or "")
-        validate_url(nightly.get("url") or "")
-        validate_sha256(nightly.get("sha256") or "")
-        for key in ("version", "url", "sha256"):
-            value = nightly.get(key)
-            if not isinstance(value, str) or not value:
-                raise die(
-                    f"nightly entry for {args.id} lacks a usable {key}; cannot promote"
-                )
-        entry = {
-            "version": nightly["version"],
-            "url": nightly["url"],
-            "sha256": nightly["sha256"],
-        }
+        entry = _promoted_entry(channels, args.id)
     else:
-        for key, value in explicit.items():
-            if not value:
-                raise die(
-                    f"--{key} is required (or env) for a direct {args.channel} update"
-                )
-        validate_version(explicit["version"])
-        validate_url(explicit["url"])
-        validate_sha256(explicit["sha256"])
-        entry = {
-            "version": explicit["version"],
-            "url": explicit["url"],
-            "sha256": explicit["sha256"],
-        }
-        if args.channel == "verified" and not args.force:
-            nightly = channels.get("nightly")
-            if not isinstance(nightly, dict):
-                raise die(
-                    f"verified update for {args.id} requires an existing nightly "
-                    "entry (or --force)"
-                )
-            for key in ("version", "url", "sha256"):
-                if nightly.get(key) != entry[key]:
-                    raise die(
-                        f"verified {key} does not match nightly for {args.id}; "
-                        "promote exactly what is gated (or pass --force)"
-                    )
+        entry = _explicit_entry(args, channels, args.id)
 
     channels[args.channel] = entry
 
     # Atomic write: temp file in the same directory + os.replace.
     # Key order/format preserved (insertion order, indent=2, trailing NL).
-    text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=".runners-json.", dir=str(path.parent or ".")
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_name, path)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except FileNotFoundError:
-            pass
-        raise
+    _write_manifest_atomically(manifest, path)
 
     print(json.dumps(entry, indent=2, ensure_ascii=False))
     return 0

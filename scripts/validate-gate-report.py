@@ -30,6 +30,7 @@ No network calls are made.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -85,6 +86,94 @@ def find_nightly(manifest: dict, target_id: str) -> dict:
     return nightly
 
 
+def _allowed_roots() -> tuple[Path, ...]:
+    roots = [Path.cwd().resolve()]
+    runner_temp = os.environ.get("RUNNER_TEMP", "")
+    if runner_temp:
+        roots.append(Path(runner_temp).expanduser().resolve())
+    return tuple(dict.fromkeys(roots))
+
+
+def _resolve_input_path(raw_path: str) -> Path:
+    """Resolve a CLI-supplied input path inside an allowed root.
+
+    The promotion workflow reads the downloaded report from
+    ``$RUNNER_TEMP`` and the registry from the checkout. Accepting
+    only those roots makes the file-access boundary explicit.
+    """
+    expanded = Path(raw_path).expanduser()
+    for root in _allowed_roots():
+        candidate = (
+            (root / expanded).resolve()
+            if not expanded.is_absolute()
+            else expanded.resolve()
+        )
+        if candidate.is_relative_to(root):
+            return candidate
+    raise fail(f"refusing to access a path outside the allowed roots: {raw_path}")
+
+
+def _load_json_object(path: Path, label: str, display_path: str) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise fail(f"{label} not found: {display_path}")
+    except json.JSONDecodeError as exc:
+        raise fail(f"{label} is not valid JSON: {exc}")
+    if not isinstance(value, dict):
+        raise fail(f"{label} top level must be a JSON object")
+    return value
+
+
+def _validate_evaluated_at(report: dict) -> None:
+    if "evaluated_at" not in report or report["evaluated_at"] is None:
+        return
+    evaluated_at = report["evaluated_at"]
+    if not isinstance(evaluated_at, str):
+        raise fail("gate report evaluated_at must be a string when present")
+
+    # RFC 3339 (seconds optional, numeric offset or Z). Normalize
+    # Z → +00:00, then parse with the stdlib.
+    candidate = evaluated_at.strip()
+    if candidate.endswith(("Z", "z")):
+        candidate = candidate[:-1] + "+00:00"
+    try:
+        parsed = datetime.datetime.fromisoformat(candidate)
+    except ValueError:
+        raise fail(
+            "gate report evaluated_at must be an RFC 3339 timestamp when present"
+        )
+    if parsed.tzinfo is None:
+        raise fail(
+            "gate report evaluated_at must carry a UTC offset (RFC 3339) when present"
+        )
+
+
+def _validate_optional_fields(report: dict) -> None:
+    if (
+        "url" in report
+        and report["url"] is not None
+        and not is_valid_https_url(report["url"])
+    ):
+        raise fail(f"gate report url must be a valid https URL: {report['url']}")
+
+    if (
+        "hardware" in report
+        and report["hardware"] is not None
+        and not isinstance(report["hardware"], dict)
+    ):
+        raise fail("gate report hardware must be an object when present")
+
+    _validate_evaluated_at(report)
+
+    if (
+        "metrics" in report
+        and report["metrics"] is not None
+        and not isinstance(report["metrics"], dict)
+    ):
+        raise fail("gate report metrics must be an object when present")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Validate a strixd verified-gate report against runners.json."
@@ -101,14 +190,10 @@ def main(argv: list[str] | None = None) -> int:
     if not args.report:
         raise fail("--report (or GATE_REPORT) is required")
 
-    try:
-        report = json.loads(Path(args.report).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise fail(f"gate report not found: {args.report}")
-    except json.JSONDecodeError as exc:
-        raise fail(f"gate report is not valid JSON: {exc}")
-    if not isinstance(report, dict):
-        raise fail("gate report top level must be a JSON object")
+    report_path = _resolve_input_path(args.report)
+    report = _load_json_object(report_path, "gate report", args.report)
+
+    _validate_optional_fields(report)
 
     if report.get("schema") != EXPECTED_SCHEMA:
         raise fail(
@@ -150,55 +235,8 @@ def main(argv: list[str] | None = None) -> int:
     ):
         raise fail("gate report version must be non-blank without whitespace")
 
-    if (
-        "url" in report
-        and report["url"] is not None
-        and not is_valid_https_url(report["url"])
-    ):
-        raise fail(f"gate report url must be a valid https URL: {report['url']}")
-
-    if (
-        "hardware" in report
-        and report["hardware"] is not None
-        and not isinstance(report["hardware"], dict)
-    ):
-        raise fail("gate report hardware must be an object when present")
-    if "evaluated_at" in report and report["evaluated_at"] is not None:
-        evaluated_at = report["evaluated_at"]
-        if not isinstance(evaluated_at, str):
-            raise fail("gate report evaluated_at must be a string when present")
-        # RFC 3339 (seconds optional, numeric offset or Z). Normalize
-        # Z → +00:00, then parse with the stdlib.
-        import datetime
-
-        candidate = evaluated_at.strip()
-        if candidate.endswith(("Z", "z")):
-            candidate = candidate[:-1] + "+00:00"
-        try:
-            parsed = datetime.datetime.fromisoformat(candidate)
-        except ValueError:
-            raise fail(
-                "gate report evaluated_at must be an RFC 3339 timestamp when present"
-            )
-        if parsed.tzinfo is None:
-            raise fail(
-                "gate report evaluated_at must carry a UTC offset (RFC 3339) when present"
-            )
-    if (
-        "metrics" in report
-        and report["metrics"] is not None
-        and not isinstance(report["metrics"], dict)
-    ):
-        raise fail("gate report metrics must be an object when present")
-
-    try:
-        manifest = json.loads(Path(args.runners_json).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise fail(f"runners.json not found: {args.runners_json}")
-    except json.JSONDecodeError as exc:
-        raise fail(f"runners.json is not valid JSON: {exc}")
-    if not isinstance(manifest, dict):
-        raise fail("runners.json top level must be a JSON object")
+    runners_path = _resolve_input_path(args.runners_json)
+    manifest = _load_json_object(runners_path, "runners.json", args.runners_json)
 
     nightly = find_nightly(manifest, args.id)
 
