@@ -16,3 +16,7 @@ contents:
     dst: /opt/strixd/runners/crucible-strix-halo/bin
     file_info:
       mode: 0755
+  - src: ./build/crucible-strix-halo/lib/crucible/
+    dst: /opt/strixd/runners/crucible-strix-halo/lib/crucible
+    file_info:
+      mode: 0755

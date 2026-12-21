@@ -290,6 +290,39 @@ project at `UPSTREAM_REF` (empty = default branch HEAD).
   compile) was not run; only the stub packaging path, the
   container-smoke command shape, and `--help` were exercised
   locally. A real OCI build remains for later CI verification.
+- Deepened merge-logic audit (R3, stub matrix over both packagers):
+  the renderer now strips leading anchor/tag tokens before flow-list
+  detection (`depends: &based [...]`), splits flow items on
+  top-level commas respecting quotes/brackets (quoted constraints
+  with commas survive intact), accepts block items at any deeper
+  indent and preserves the original list range on reconstruction,
+  recognizes packager sections case-insensitively at their actual
+  indent (inferred from the first child; `Deb:` normalized to
+  `deb:`), rejects duplicate packager sections loudly instead of
+  collapsing them, tolerates `depends :` (space before colon),
+  checks the ROCm dependency against the final per-packager lists
+  (a dep only in `overrides:` satisfies the gate), and verifies
+  the rendered `version:` field value directly instead of a
+  whole-text substring check. The identical pre-fix logic in
+  `runners/llama-cpp/build.sh` (R2) is tracked separately; the
+  R3 copy carries the fixes.
+- Packaging contract fixes (CodeRabbit round on PR #10): the
+  `--skip-oci` path now requires the `osmos-serve` sibling (the
+  API execs it via `/proc/self/exe`; matches the OCI staged-tree
+  check); native packages pin the ROCm nightly version in their
+  dependencies (deb `name (>= v)`, rpm `name >= v`; default is
+  the resolved `ROCM_VERSION`, `--pin-rocm-version=` disables,
+  forms verified with `nfpm` 2.49.2); the upstream `LICENSE`
+  notice (MIT) ships in the payload at
+  `/opt/strixd/runners/libosmos/bin/LICENSE` (Dockerfile copies
+  it alongside the binaries); and the upstream commit is
+  resolved via the GitHub API (timeout-wrapped, exit preserved)
+  and passed as `UPSTREAM_COMMIT` so the clone layer is a
+  build-cache input keyed to the exact commit (Dockerfile
+  `fetch`+`checkout FETCH_HEAD` path verified against the live
+  upstream: API/`ls-remote`/`FETCH_HEAD` all `875c8b4…`). The
+  same pin applies to the R2 llama-cpp renderer by the same
+  contract; that copy is tracked separately per Depth-0 routing.
 - Reviewer regressions (fixed before PR): the `nfpm` renderer's
   no-trailing-slash substitution referenced an undefined variable;
   verified fixed by packaging from a template variant with
@@ -352,6 +385,867 @@ project at `UPSTREAM_REF` (empty = default branch HEAD).
   block (e.g. under an anchored `deb: &common` header) no
   longer truncates the section and drops the declared
   dependencies; verified for both packagers.
+
+## R3 — upstream `libosmos` build system (verified by reading, 2026-12-21)
+
+Verified against a shallow clone of `mrsirg97-rgb/libosmos` at HEAD
+`875c8b419a32` (merge of PR #152); paths below are relative to that
+upstream tree. The Runner `Dockerfile` clones the same upstream
+project at `UPSTREAM_REF` (empty = default branch HEAD).
+
+- Build system: GNU `make` only — no CMake is involved in the
+  `serve`/`api` targets (`Makefile:195,168` build them; the only
+  `cmake` mention in the tree is a comment for an unrelated
+  requant tool at `Makefile:178`). `serve` links the HIP child
+  `osmos-serve` with `$(HIPCC)` (`Makefile:140-142`); `api` links
+  the host-only frontend `osmos-api` with plain `gcc`
+  (`Makefile:165-167`) over the pure-C library in `libosmos.a`
+  (`Makefile:55,60-61`). `osmos-api` therefore has no HIP linkage
+  of its own: at serving time it execs `osmos-serve`, located next
+  to itself via `/proc/self/exe` (`tools/api/main.c:216-219`), so
+  the Runner ships both binaries in the same bin directory
+  (`Makefile:134` sets `SERVE := bin/osmos-serve`; `Makefile:159`
+  sets `API := bin/osmos-api`).
+- The `HIP_ARCH` knob is load-bearing, `AMDGPU_TARGETS` is not
+  read: `Makefile:51` defaults `HIP_ARCH ?= gfx1151` and passes it
+  as `--offload-arch=$(HIP_ARCH)` to every `hipcc` compile
+  (`Makefile:107,121,128`), while a grep of the upstream tree for
+  `AMDGPU_TARGETS` returns no hits. The Runner `Dockerfile` sets
+  `HIP_ARCH=gfx1151` explicitly (and also exports
+  `AMDGPU_TARGETS=gfx1151` for any tool that reads it). The ROCm
+  location is the `ROCM` variable (`Makefile:44`, default
+  `/opt/rocm`): `HIPCC := $(ROCM)/bin/hipcc` (`Makefile:45`) and
+  `HIP_RUNPATH` embeds `-Wl,-rpath,$(ROCM)/lib` (`Makefile:50`),
+  so the Runner passes `ROCM=/opt/strixd/rocm/current` — the
+  nightly base sets `ROCM_PATH=/opt/strixd/rocm/current`. The HIP
+  child also links `-lhsa-runtime64` (`Makefile:142`) and a
+  `-no-pie` link flag via `HIP_RUNPATH` (`Makefile:48-50`); both
+  come from the Makefile, not from the Runner.
+- Submodule: `third_party/libevt` is a git submodule
+  (`.gitmodules` → `mrsirg97-rgb/libevt`, recorded at
+  `32988ad4a854` in the clone) whose sources are built into
+  `libosmos.a` (`Makefile:22-24`). A plain `git clone` leaves
+  the submodule directory empty, so the `Dockerfile` runs
+  `git submodule update --init` after cloning (verified against
+  a local git mock: the init checks out the recorded commit).
+  `Makefile:98`
+  additionally reads `third_party/stb` (committed in-tree, not a
+  submodule).
+- Flags and libraries: host `CFLAGS` is
+  `-Wall -Wextra -Werror -Iinclude -Isrc/model -Isrc/mem -O2 -g`
+  (`Makefile:4`); `LDLIBS := -lpthread -lm` (`Makefile:5`). The
+  HIP objects compile with `-O2 -ffp-contract=off --offload-arch=`
+  (`Makefile:107`). No `-fopenmp`, `hipblas`, or `rocblas`
+  anywhere in `Makefile`/`cuda.mk`/`src`/`include`/`kernels`/
+  `tools` (verified by grep); NPU/XRT support is opt-in via
+  `NPU=1` (`Makefile:27-34`) and stays off. The HIP runtime
+  libraries the child needs (`libamdhip64`, `libhsa-runtime64`)
+  come from the ROCm nightly base package, exactly like R2.
+- `--help`/`--version`: `tools/api/cli.c:96-99` parses both flags;
+  `tools/api/main.c:189-198` prints the usage text / `osmos
+  <OSMOS_VERSION>` and exits 0 before any Engine child is spawned,
+  so `osmos-api --help` is a safe smoke check that needs no GPU
+  (`include/osmos/version.h` defines the upstream release
+  string). The Runner `CMD` is `osmos-api --help`.
+- Apt build prerequisites (from the Makefile's tools/flags only):
+  `gcc`/`make` via `build-essential`, `git` (clone),
+  `file`/`python3` (smoke/render), `passwd` (non-root user), plus
+  `ca-certificates`. No `cmake`: upstream has no CMake build for
+  these targets (the only `cmake` reference is the unrelated
+  requant comment above — see the build-system bullet).
+
+## R3 — configuration, version, and base-image decisions (2026-12-21)
+
+- Single configuration: `libosmos` is fixed `rocm-gfx1151` — there
+  is no `vulkan` configuration for this Engine (no Vulkan build
+  exists upstream; the HIP child is the only GPU path). So unlike
+  R2 there is no `--configuration` flag and no Vulkan branch in
+  the renderer: `CONFIGURATION` is hard-set and the default OCI
+  tag is `<sanitized-version>-rocm-gfx1151`. Explicit `--tag`
+  values are unchanged.
+- Base image: Docker cannot select `FROM` conditionally, so
+  `build.sh` resolves `BASE_IMAGE` fully and passes it as a build
+  arg (default in the `Dockerfile`: `ubuntu:24.04`). That is
+  `ROCM_IMAGE` if set, else an explicit `BASE_IMAGE`, else
+  `ghcr.io/heretek-ai/strixd-rocm-nightly-gfx1151:<tag>` where the
+  tag is the sanitized `ROCM_VERSION` (resolved live via
+  `scripts/resolve-rocm-nightly.sh` under `timeout 120` when
+  neither is set, exit status preserved — never masked).
+- Depends: both packagers declare only
+  `strixd-rocm-nightly-gfx1151` (already in the checked-in
+  template base `depends:`). Per-packager `overrides.depends`
+  replace the base list under `nfpm` 2.49.2, so the renderer
+  repeats the ROCm base dependency in each packager's merged list
+  (verified merge logic reused from R2: base deps + existing
+  overrides + required deps, deduped; blank/comment lines skipped;
+  flow-style `overrides:` headers rejected clearly, anchors
+  allowed). No other runtime deps are declared: verified upstream
+  linkage needs none beyond the ROCm base (no OpenMP → no
+  `libgomp1`/`libgomp`; no `hipblas`/`rocblas`; `pthread`/`m` are
+  part of the base system C library on Ubuntu 24.04/Fedora).
+  Inventing deps without evidence was avoided.
+- Runner version derivation/sanitization is identical to R2 (`--upstream-ref vX` → strip `v`; only one override set resolves the
+  other; whitespace/`/`/`\`/leading-non-digit/`..` rejected).
+- `--skip-oci` path: `--bin-dir`/`LIBOSMOS_BIN_DIR` supplies a
+  prebuilt bin tree holding `osmos-api`; the smoke check is ELF
+  (`file`) + `ldd` (no `not found`; a static `not a dynamic
+  executable` is OK) + `osmos-api --help` (`timeout`-wrapped).
+  When an `osmos-serve` sibling is present it gets the same
+  ELF/`ldd` checks (no `--help` run); when absent the frontend-only
+  tree is packaged with a warning (the full OCI path always ships
+  both and requires both). Package outputs land in
+  `OUTPUT_DIR/rocm-gfx1151/` (found via `find` in per-run
+  directories, moved in — never constructed from the raw version).
+- CI note for R6: the real OCI build needs the nightly base image
+  published (same sequencing constraint as R2); the `--skip-oci`
+  stub path is the locally verifiable one.
+
+## R3 — Verification performed (2026-12-21)
+
+- `shellcheck runners/libosmos/build.sh` exits 0;
+  `./runners/libosmos/build.sh --help` exits 0 and the help text
+  matches the implemented flags.
+- Stub packaging with `nfpm` 2.49.2 (`--skip-oci --bin-dir <stub>`
+  with a stub ELF `osmos-api` — a copy of the system `true`, which
+  exits 0 on `--help`) produced `.deb` and `.rpm` under
+  `<out>/rocm-gfx1151/`. Inspected with `ar`/`tar` for the `.deb`
+  and `rpm --requires`/`rpm2cpio` for the `.rpm`: both carry
+  `Depends`/`Requires: strixd-rocm-nightly-gfx1151`, and the
+  payload lands at `/opt/strixd/runners/libosmos/bin/osmos-api`
+  (plus `osmos-serve` when the stub tree provides it).
+- Bad inputs verified non-zero: unknown flag (exit 2), bad
+  version (exit 1), `--skip-oci` without `--bin-dir`/
+  `LIBOSMOS_BIN_DIR` (exit 1), and an over-length version OCI tag
+  rejected (exit 1).
+- `docker build --check runners/libosmos` passes (Dockerfile lint
+  only; no build was run).
+- Not verified: a real OCI build (full ROCm base pull plus the
+  upstream `make serve api` compile, including the submodule
+  fetch and the in-image `--help` smoke) was not run — only the
+  stub packaging path, upstream source reading, and Dockerfile
+  lint were exercised locally. A real OCI build remains for R6 CI
+  verification, together with an `ldd` capture of the real
+  `osmos-serve` child.
+
+## R4 — upstream `project-maya` build system (verified by reading, 2026-12-21)
+
+Verified against a shallow clone of `mw00/project-maya` at HEAD
+`51748ca0ee99`; paths below are relative to that upstream tree. The Runner
+`Dockerfile` clones the same upstream project at `UPSTREAM_REF` (empty =
+default branch HEAD), mirroring R3's `UPSTREAM_COMMIT` cache-input pattern.
+
+- Build system: CMake (minimum 3.24, `CMakeLists.txt:10-11`, C++20).
+  The GPU Engines are the executables `maya` (GLM-5.3-Flash,
+  `add_executable(maya ...)` at `CMakeLists.txt:1399`), `maya-ds4`
+  (DeepSeek-V4.1-Flash, `CMakeLists.txt:1407`) and `maya-mm3`
+  (MiniMax-M3.1, `CMakeLists.txt:1817`) — the three targets upstream's
+  own `docker/Dockerfile:45-51` builds and copies to `/out/bin/`.
+  Upstream's Docker image is CUDA-only (`docker/Dockerfile:17,41`
+  `MAYA_ENABLE_CUDA=ON`) and ships the whole Python tree
+  (`maya.py`/`serve/server.py`); the Runner ships only the compiled
+  Engines + `LICENSE`, like R2/R3.
+- HIP (`rocm-gfx1151`): `MAYA_ENABLE_HIP=ON` (`CMakeLists.txt:63`)
+  requires `MAYA_PREFILL_MMQ=ON` (`CMakeLists.txt:82-85`, fatal
+  otherwise) and includes `cmake/hip_backend.cmake`, which defaults
+  `CMAKE_HIP_ARCHITECTURES` to `gfx1100` (`hip_backend.cmake:4-6`),
+  validates `gfx1151` as a maintainer-validated Strix Halo target
+  (`hip_backend.cmake:14`), runs `enable_language(HIP)` and
+  `find_package(hip REQUIRED)` + `find_package(hipblas REQUIRED)`,
+  with `hipblaslt` optional (`QUIET`, `hip_backend.cmake:101-116`).
+  `maya.py`'s HIP setup (`compile_engine_hip`, `maya.py:4575-4581`)
+  is the canonical invocation: `-DMAYA_ENABLE_HIP=ON
+  -DMAYA_ENABLE_CUDA=OFF -DMAYA_PREFILL_MMQ=ON
+  -DMAYA_NATIVE_EXPERTS=ON -DMAYA_BUILD_TESTS=OFF
+  -DCMAKE_HIP_ARCHITECTURES=<archs> -DCMAKE_HIP_COMPILER=<ROCM>/llvm/bin/clang++
+  -DCMAKE_PREFIX_PATH=<ROCM> -DMAYA_GGML_DIR=<llama.cpp checkout>`.
+  The Runner `Dockerfile` passes exactly that with
+  `CMAKE_HIP_ARCHITECTURES=gfx1151` and `ROCM` =
+  `/opt/strixd/rocm/current` (the nightly base sets
+  `ROCM_PATH=/opt/strixd/rocm/current`).
+- ggml source: `CMakeLists.txt:2584,2615-2627` takes ggml from
+  `-DMAYA_GGML_DIR=...` or FetchContent-pins llama.cpp commit
+  `3cf03257f219afbe7334045ff7c6a06ac68c627d` (== `setup.py:30`
+  `LLAMA_CPP_COMMIT`). The `Dockerfile` fetches that commit's
+  archive (as `docker/Dockerfile:34-38` does) and passes
+  `-DMAYA_GGML_DIR=/llama.cpp`, so configure needs no network.
+  ggml is forced static with `GGML_OPENMP=OFF`
+  (`CMakeLists.txt:2590-2594`) — no OpenMP runtime dependency.
+- Vulkan: none. A case-insensitive grep for `vulkan` over
+  `CMakeLists.txt` returns no hits; the backends are CUDA / HIP /
+  SYCL / Metal / CPU (`MAYA_ENABLE_CUDA`, `MAYA_ENABLE_HIP` at
+  `CMakeLists.txt:62-63,94,245`). There is no Vulkan configuration
+  to build, so `--configuration vulkan` is rejected (exit 1) rather
+  than packaging a fabricated build. The `project-maya-vulkan`
+  registry entry therefore cannot be populated by this Runner.
+- Linkage / runtime deps: HIP targets link `hip::host` (via
+  `maya_hip_runtime`, `hip_backend.cmake:127`) and `roc::hipblas`
+  (`CMakeLists.txt:725` `_maya_gpu_blas_target` for HIP), plus
+  `roc::hipblaslt` only when found (`CMakeLists.txt:1391-1393,1459-1461`).
+  All come from the ROCm nightly base package (`strixd-rocm-nightly-gfx1151`),
+  already declared. No OpenMP (`GGML_OPENMP=OFF` above), no Vulkan
+  loader — no extra package dependencies are declared.
+- Smoke flags (verified in source): `maya --help` prints usage and
+  returns 0 (`src/program/generate.cpp:4817`); `maya-ds4 --version`
+  prints `maya-ds4 <release> (build <id>)` and returns 0
+  (`src/ds4/ds4_main.cpp:4333-4336`); `maya-mm3` has no
+  `--help`/`--version` flag — its `usage()` returns 2
+  (`src/mm3/mm3_main.cpp:1646-1662`) — so it gets ELF/`ldd` checks
+  only. None of the Engines execs a sibling at runtime (no
+  `/proc/self/exe` exec in `generate.cpp`); all three ship together
+  because upstream ships them together (`docker/Dockerfile:54`).
+- License: `LICENSE` is MIT ("MIT License", `LICENSE:1`), so the
+  template's `Apache-2.0` was corrected to `MIT`. Sub-licenses
+  (`LICENSE.qwen4` etc.) cover model weights, not this Engine.
+
+## R4 — upstream `gufo` build system (verified by reading, 2026-12-21)
+
+Verified against a shallow clone of `gufo-org/gufo` at HEAD
+`b0d218f06290`; paths below are relative to that upstream tree. The
+Runner `Dockerfile` clones the same upstream project at
+`UPSTREAM_REF` (empty = default branch HEAD).
+
+- Build system: CMake (minimum 3.21, `CMakeLists.txt:1-2`, C++20)
+  plus Rust components. The single shipped executable is `gufo`
+  (`add_executable(gufo ...)` at `CMakeLists.txt:736-745`), installed
+  to `bin/` (`CMakeLists.txt:834`) with a `gufo-server` symlink alias
+  (`CMakeLists.txt:786-796` + `cmake/GufoInstallExecutableAlias.cmake`).
+  The Rust crates (workspace of 32 members, `Cargo.toml:1-15`,
+  `rust-version = "1.89"`, edition 2024) build into one static
+  library via `src/platform/ffi/rust_bundle/CMakeLists.txt`
+  (`find_program(CARGO_EXECUTABLE cargo REQUIRED)`, `cargo build
+  --profile ... --locked`). So the build truly needs cargo: the
+  `Dockerfile` installs rustup with the channel pinned in
+  `rust-toolchain.toml` (`channel = "1.100.1"`, profile minimal) and
+  documents the decision here.
+- HIP (`rocm-gfx1151`): `ENGINE_ENABLE_HIP=ON` (default ON,
+  `CMakeLists.txt:153`), `CMAKE_HIP_ARCHITECTURES` defaults to
+  `gfx1151` and must list only `gfx1150`/`gfx1151`
+  (`CMakeLists.txt:157-174`). Requires `hip`, `hipblas`,
+  `hipblaslt`, `rocblas` CMake packages and `hipcub`/`rocprim`/
+  `rocwmma` headers (`CMakeLists.txt:247-254`), all from ROCM_PATH.
+  The shipped configuration is the `release` preset
+  (`CMakePresets.json`: `RelWithDebInfo`, `BUILD_TESTING=OFF`,
+  `ENGINE_ENABLE_HIP=ON`, generator Ninja); the `Dockerfile`
+  configures the same flags directly (preset expansion) with
+  `-DCMAKE_HIP_COMPILER=/opt/strixd/rocm/current/llvm/bin/clang++`
+  (as the Nix build passes ROCm clang, `.devops/nix/package.nix:228`).
+- Vulkan: none. A case-insensitive grep for `vulkan` over
+  `CMakeLists.txt` returns no hits. `ENGINE_ENABLE_HIP=OFF` builds a
+  CPU-only binary for host checks (the `cpu-test`/`cpu-sanitizer`
+  presets) — not a gfx1151 Runner configuration — so
+  `--configuration vulkan` is rejected (exit 1) and the
+  `gufo-vulkan` registry entry cannot be populated by this Runner.
+- XRT (build-time, unconditional): `CMakeLists.txt:92-93` requires
+  `xrt/xrt_bo.h` and `libxrt_coreutil` from `/opt/xilinx/xrt`
+  (or `XRT_DIR` / `XILINX_XRT`) on every configuration, because
+  `gufo_npu_xrt` (the NPU module, `src/platform/npu/CMakeLists.txt:24-32`)
+  links `XRT::xrt_coreutil`. XRT has no distribution package
+  (`docs/install/source.md:39-42`); upstream builds it only via Nix
+  (`.devops/nix/xrt/default.nix` pins XRT `06c43a7f93fe...` +
+  xdna-driver `010b7d2fbcb1...`). The `Dockerfile` therefore
+  requires a prebuilt XRT prefix via `XRT_DIR`/`XRT_PREFIX` build
+  args and fails clearly without one, instead of reproducing the
+  Nix-only XRT build unverified. Runtime: `gufo` itself does not
+  link XRT — the module is dlopen'd on first NPU use
+  (`src/platform/npu/probe.cpp:36-55`, searching
+  `<prefix>/lib/gufo/libgufo_npu_xrt.so` beside the executable's
+  `bin/`), while `gufo_npu` (statically linked) dlopens XRT through
+  the module's C interface. So no XRT package dependency is
+  declared; the module ships in `lib/gufo/`.
+- Extensions: `GUFO_EXTENSIONS_FROM_LOCK=ON` selects the shipped
+  `extensions.lock` set (14 extensions) as releases do
+  (`docs/install/source.md:35-37`; `cmake/GufoExtensionDiscovery.cmake:7,121`).
+  `embedding_gemma2`/`minimax_h3` additionally need FFmpeg dev
+  libraries (their `extension.json` `packages`: libavformat/
+  libavcodec/libavutil/libswscale) — installed in the `Dockerfile`.
+  The `loom` extension builds `libloom_text_embed.so` via
+  ExternalProject at configure time (`src/models/loom/runtime.cmake`,
+  needs CMake 3.26+ and Python 3.12+, downloads the pinned hrx-system
+  release) and installs it to `lib/gufo/`; the `Dockerfile`
+  requires it in the install tree.
+- Other apt deps (from `docs/install/source.md:25-29` + CMake
+  `find_package`/`pkg_check_modules`): `libicu-dev` (ICU uc/i18n,
+  `CMakeLists.txt:67`), `libwebp-dev` (`CMakeLists.txt:77`
+  `pkg_check_modules(WEBP REQUIRED ... libwebp)`), `libopus-dev`
+  (rust_bundle `pkg_check_modules(OPUS REQUIRED ... opus)`),
+  `uuid-dev` (`CMakeLists.txt:117-118`), plus `build-essential
+  cmake ninja-build pkg-config file git passwd python3`.
+- Linkage / runtime deps: `gufo_core` links ICU, libwebp, Threads
+  and `gufo_rust` (which links libopus) (`CMakeLists.txt:506-508`),
+  and OpenMP when found — `find_package(OpenMP)` (not REQUIRED)
+  then `target_link_libraries(gufo_core PUBLIC OpenMP::OpenMP_CXX)`
+  (`CMakeLists.txt:527-554`), with an explicit workaround linking
+  the resolved `libgomp.so` for hipcc-linked executables. So the
+  packages declare `libgomp1` (deb) / `libgomp` (rpm); ICU/libwebp/
+  libopus runtime libraries are part of the base system on
+  Ubuntu 24.04/Fedora. HIP runtime libraries come from the ROCm
+  nightly base package.
+- Smoke flags (verified in source): `gufo --help`/`-h` and
+  `gufo --version`/`-v` both print and return 0 in the Rust
+  dispatcher before any model/GPU work
+  (`src/cli/dispatch/src/dispatch.rs:185-192`); the Nix package's
+  install check runs exactly `gufo --version` and `gufo --help`
+  (`.devops/nix/package.nix:293-300`). Bare `gufo` also prints help
+  and returns 0 (`dispatch.rs:180-183`).
+- License: `LICENSE` is MIT (`LICENSE:1`, "MIT License"), so the
+  template's `Apache-2.0` was corrected to `MIT`. Upstream also
+  installs `NOTICE`/`THIRD_PARTY_NOTICES.md` to
+  `share/licenses/gufo` (`CMakeLists.txt:838`); the Runner ships the
+  `LICENSE` payload in `bin/` like R3 (R6 may widen this).
+
+## R4 — configuration, version, and base-image decisions (2026-12-21)
+
+- Single configuration (both Engines): upstream has no Vulkan build
+  (verified above), so like R3 there is no vulkan branch — the only
+  configuration is `rocm-gfx1151` and `--configuration vulkan` is
+  rejected with a clear error (exit 1). `CONFIGURATION` defaults to
+  `rocm-gfx1151` (env/`--configuration` accepted, only that value
+  valid), so the default OCI tag is `<sanitized-version>-rocm-gfx1151`
+  and packages land in `OUTPUT_DIR/rocm-gfx1151/`. The
+  `project-maya-vulkan` and `gufo-vulkan` registry entries cannot
+  be populated until/unless upstream grows a Vulkan backend.
+- Base image: `build.sh` resolves `BASE_IMAGE` fully (R3 pattern):
+  `ROCM_IMAGE` if set, else explicit `BASE_IMAGE`, else
+  `ghcr.io/heretek-ai/strixd-rocm-nightly-gfx1151:<sanitized ROCM_VERSION>`
+  (resolved live via `scripts/resolve-rocm-nightly.sh` under
+  `timeout 120` when neither is set, exit status preserved). For
+  gufo, `XRT_DIR` (or the `Dockerfile`'s `XRT_PREFIX`) must also
+  name a prebuilt XRT prefix in the base image — without it the
+  build fails at configure with a clear error (see the XRT bullet).
+- Depends: both packagers declare
+  `strixd-rocm-nightly-gfx1151 (>= <pin>)` deb / `>= <pin>` rpm
+  (R3 pin pattern; default pin = resolved `ROCM_VERSION`,
+  `--pin-rocm-version=` disables; the unpinned base entry stays
+  alongside, exactly as R3). project-maya declares nothing else
+  (verified: `GGML_OPENMP=OFF`, HIP libs from the ROCm base). gufo
+  additionally declares `libgomp1`/`libgomp` (verified OpenMP
+  linkage above); XRT is deliberately not declared (build-time
+  only; runtime dlopen).
+- Renderer: R3's hardened renderer copied verbatim per Engine
+  (anchor/tag stripping, quote-aware flow split, any-indent block
+  items, inferred packager indent, case-insensitive headers
+  normalized, duplicate-section rejection, flow-mapping rejection
+  with anchors allowed, comment/blank skipping in all scans
+  including section boundaries, first-token ROCm identity,
+  version-FIELD check, whole-scalar quoted staging for
+  `./build/<engine>/bin/` in both slash forms), adapted only at:
+  staging placeholder per Engine, `_required` per Engine (gufo adds
+  libgomp), the ROCm gate on final lists (Vulkan branch unreachable
+  since the configuration is fixed), and for gufo a second
+  `lib/gufo/` staging placeholder (both slash forms) for the
+  dlopen'd modules shipped in `lib/gufo/`.
+- Version derivation/sanitization identical to R3 (explicit
+  `RUNNER_VERSION` wins; version-like `UPSTREAM_REF` derives with
+  leading `v` stripped; otherwise `0.1.0`; whitespace/`/`/`\`/
+  leading-non-digit/`..` rejected; over-length OCI tag rejected on
+  the OCI path, never truncated).
+- Upstream commit: resolved via the GitHub API
+  (`repos/<owner>/commits/<ref>`, `timeout 30 curl --proto '=https'
+  --proto-redir '=https' --max-time 30`, exit preserved) and passed
+  as `UPSTREAM_COMMIT` so the clone layer is a build-cache input
+  (R3 `fetch`+`checkout FETCH_HEAD` pattern). `UPSTREAM_REPO`
+  defaults per Engine (`mw00/project-maya`, `gufo-org/gufo`), env
+  overridable.
+- `--skip-oci` path: `--bin-dir`/`PROJECT_MAYA_BIN_DIR` supplies a
+  prebuilt tree holding `maya`, `maya-ds4`, `maya-mm3` (plus
+  `LICENSE` when present); `--bin-dir`/`GUFO_BIN_DIR` supplies the
+  engine root holding `bin/gufo` plus `lib/gufo/libgufo_npu_xrt.so`
+  and `libloom_text_embed.so`. Smoke = ELF + `ldd` (static OK) +
+  the verified exec flags per Engine, on every required binary;
+  missing siblings fail (exit 1).
+
+## R4 — Verification performed (2026-12-21)
+
+- `shellcheck runners/project-maya/build.sh runners/gufo/build.sh`
+  exits 0 (S131 defaults present; no suppressions).
+  `./runners/project-maya/build.sh --help` and
+  `./runners/gufo/build.sh --help` exit 0 and match the implemented
+  flags.
+- Stub packaging with `nfpm` 2.49.2 (`--skip-oci`, stub ELF trees
+  from copies of the system `true`, which exits 0 on
+  `--help`/`--version`) produced `.deb` and `.rpm` for both Engines
+  under `<out>/rocm-gfx1151/` (exit 0). Inspected with `ar`/`tar`
+  (deb) and `rpm --requires`/`rpm2cpio` (rpm): project-maya
+  `Depends`/`Requires: strixd-rocm-nightly-gfx1151` +
+  `strixd-rocm-nightly-gfx1151 (>= 10.4.0a20261221)` / `>= ...`;
+  gufo additionally `libgomp1`/`libgomp`. Payloads land at
+  `/opt/strixd/runners/project-maya/bin/{maya,maya-ds4,maya-mm3,LICENSE}`
+  and `/opt/strixd/runners/gufo/{bin/gufo,bin/LICENSE,lib/gufo/libgufo_npu_xrt.so,lib/gufo/libloom_text_embed.so}`;
+  rpm `LICENSE` tag is `MIT` for both (template license corrected
+  from `Apache-2.0`).
+- Bad inputs verified per Engine: unknown flag (exit 2), unknown
+  `--configuration` (exit 1), `--configuration vulkan` (exit 1,
+  "no Vulkan build upstream"), bad version `1.0/bad` and `-1.0`
+  (exit 1), `--skip-oci` without `--bin-dir` (exit 1),
+  sibling/module missing (exit 1), invalid `--upstream-commit`
+  (exit 1), over-length version OCI tag (exit 1).
+- `docker build --check runners/project-maya` and
+  `docker build --check runners/gufo` both pass ("Check complete,
+  no warnings found"; lint only, no build run).
+- Not verified: a real OCI build for either Engine (full ROCm base
+  pull + upstream CMake/Cargo/HIP compile, including project-maya's
+  pinned-llama.cpp fetch and gufo's rustup bootstrap, lock-mode
+  extensions, Loom ExternalProject download, and in-image smoke).
+  Gufo additionally needs a prebuilt XRT prefix in its base image
+  (no distribution package exists; upstream's XRT build is Nix-only)
+  — when `XRT_DIR` is unset the build fails at configure before any
+  compile, by design. A real OCI build remains for R6 CI
+  verification, together with `ldd` captures of the real binaries.
+- Reviewer fixes (before PR): the gufo OCI staging now also copies
+  `lib/gufo/` out of the image (the dlopen'd modules were required
+  but never staged); `cmake` added to the gufo image apt line (the
+  build runs it; upstream's own apt list includes it); the rustup
+  layer no longer deletes the toolchain it installs (removed after
+  the build in the final layer); the project-maya ggml archive
+  `curl` gained the standard `--proto '=https' --proto-redir
+  '=https' --max-time 120` flags; gufo's dlopen'd modules are
+  ELF-checked only locally (their XRT libraries are
+  system-provided, matching the container smoke); `XRT_PREFIX` is
+  passed through by `build.sh` as the Dockerfile advertises; the
+  single-quoted lib staging form renders like the bin form; and
+  `ffmpeg` is installed in the gufo image and declared in both
+  packagers (gufo execs `ffmpeg`/`ffprobe` at runtime:
+  `src/platform/os/process_posix.cpp:331`, `process.hpp:20`).
+  Scope note: project-maya also defines `maya-hy4`/`maya-ling`/
+  `maya-ik2`/`maya-glm-helper` targets upstream (not built by
+  this Runner, matching upstream `docker/Dockerfile`'s three
+  engines); `strixd-recipes` ling/qwen4-maya recipes need those
+  later.
+- SonarCloud (`docker:S8482` BLOCKER on the rustup bootstrap):
+  the installer is no longer piped unverified into `sh`; it is
+  downloaded with the standard HTTPS flags and verified against
+  a pinned SHA-256 (`ebecdaf4…4283a1` for `sh.rustup.rs` at
+  verification time, `sha256sum -c` exit 0) before execution.
+  When rustup rotates the script this build fails loudly until
+  the pin is refreshed — intentional. Also fixed the remaining
+  new-code Docker smells (sorted apt lists, quoted
+  `$xrt_cmake_args`, long-line splits); the consecutive-`RUN`
+  smells remain, matching the pre-existing R1 pattern.
+
+## R5 — upstream `crucible-strix-halo` build system (verified by reading, 2026-12-21)
+
+Verified against a shallow clone of `jaedync/crucible-strix-halo`
+at HEAD `12a28248af96fc811afbcb461d85715962815384`; paths below are
+relative to that upstream tree. The Runner `Dockerfile` clones the
+same upstream project at `UPSTREAM_REF` (empty = default branch
+HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
+
+- Build composition: two independent builds, no FFI link between
+  them at build time. (1) CMake (minimum 3.22,
+  `CMakeLists.txt:1`, C++20 + ASM) builds the per-family HIP engine
+  plugins as shared libraries; the `crucible_plugin` target
+  (`CMakeLists.txt:639`) produces `libcrucible_flashnext.so`, or
+  `libcrucible_qwen4.so` under `QWEN4_MODEL_TARGET=ON`
+  (`CMakeLists.txt:605-611`), plus `crucible_plugin_inkling2`
+  (`CMakeLists.txt:700`), `crucible_plugin_glm5next`
+  (`CMakeLists.txt:760`), `crucible_plugin_deepseekv41`
+  (`CMakeLists.txt:847`) and `crucible_plugin_nemochonk`
+  (`CMakeLists.txt:1028`) targets — six plugins total
+  (`docs/BUILD.md:38`, `docs/DOCKER.md:79`). (2) The Rust workspace
+  (`rust/Cargo.toml:5` members `crucible-ffi`, `crucible-gen`,
+  `crucible-chat`, `crucible-server`) builds the single shipped
+  binary `crucible` (`[[bin]] name = "crucible"`,
+  `rust/crucible-server/Cargo.toml:15`), which loads the plugins
+  at runtime via `dlopen` (`rust/crucible-ffi/src/plugin.rs:94`)
+  — the server crate is built with `default-features = false` on
+  `crucible-ffi`, so no `libcrucible_engine.a` link is needed for
+  the shipped binary. Upstream's own `Dockerfile:18-21,42` is the
+  canonical sequence: two CMake/Ninja plugin configurations, then
+  the cargo build.
+- HIP flags: `ROCM_PATH` (cache path, default `/opt/rocm`,
+  `CMakeLists.txt:12`), `GPU_ARCH` (default `"gfx1151"`,
+  `CMakeLists.txt:13`) and `HIPCC` (default
+  `${ROCM_PATH}/bin/hipcc`, `CMakeLists.txt:14`) — there is no
+  `AMDGPU_TARGETS` or `CMAKE_HIP_ARCHITECTURES` knob upstream
+  (a grep of `CMakeLists.txt` finds neither; `AMDGPU_TARGETS`
+  matches only other engines). Plugin links run
+  `hipcc -shared -fPIC --offload-arch=${GPU_ARCH}
+  --rocm-path=${ROCM_PATH}` (`CMakeLists.txt:622`). The Runner
+  `Dockerfile` passes `-DGPU_ARCH=gfx1151
+  -DROCM_PATH=/opt/strixd/rocm/current
+  -DCRUCIBLE_EMBED_RPATH=OFF` exactly as upstream's `Dockerfile:18,20`
+  does (with the ROCm root substituted), in two configurations:
+  `QWEN4_MODEL_TARGET=ON` (`build/qwen4`, target
+  `crucible_plugin`) and `OFF` (`build/flashnext`, targets
+  `crucible_plugin`, `crucible_plugin_glm5next`,
+  `crucible_plugin_inkling2`, `crucible_plugin_deepseekv41`,
+  `crucible_plugin_nemochonk`). `CRUCIBLE_EMBED_RPATH=OFF` keeps
+  the plugins RUNPATH-free (`CMakeLists.txt:30-34`); resolution
+  comes from `LD_LIBRARY_PATH` (the nightly base image sets it to
+  `/opt/strixd/rocm/current/lib`), which the Runner `Dockerfile`
+  also exports.
+- Rust toolchain: no `rust-toolchain.toml`/`rust-toolchain` file
+  exists upstream (verified by listing `rust/`), so the channel
+  comes from the workspace `rust-version = "1.91"`
+  (`rust/Cargo.toml:11`) — the same version upstream pins in its
+  own image (`Dockerfile:6` `rust:1.91-slim-bookworm`). The
+  `Dockerfile` prefers a `rust-toolchain.toml` channel when one
+  appears, then a bare `rust-toolchain` file, then the
+  `rust-version` fallback (gufo hardened rustup pattern: HTTPS-only
+  download + pinned SHA-256 verify before `sh`, minimal profile,
+  charset/`..` validation, toolchain removed only in the final
+  cleanup layer).
+- Output layout: `bin/crucible` plus `lib/crucible/libcrucible_*.so`
+  (upstream `Dockerfile:73-74`, `Dockerfile.ghcr:49,176`;
+  `docs/DOCKER.md:79`). Plugin discovery at runtime searches, in
+  order, `$CRUCIBLE_PLUGIN_DIR`, `<exe_dir>/../lib/crucible/`,
+  `<exe_dir>/lib/`, then `<exe_dir>/`
+  (`rust/crucible-server/src/cli/plugin_link.rs:59-78`), so the
+  Runner ships the upstream `bin/` + `lib/crucible/` layout — a
+  `bin/`-only package would still resolve plugins only via the
+  fallback `<exe_dir>/` scan when they sit beside the binary.
+  All six plugins are required siblings (like R3's `osmos-serve`
+  / R4's modules).
+- Smoke flags (verified in source):
+  `rust/crucible-server/src/bin/crucible.rs:57-60` handles
+  `--help`/`-h`/`help` (prints usage, exits 0) and `:53-55`
+  `--version`/`-V`/`version` (prints `crucible <version>`, exits
+  0) before any model/GPU work; bare invocation exits 2
+  (`:61-63`). The Runner `CMD` is `crucible --help`; both flags
+  run in the container and local smoke checks.
+- Linkage / runtime deps: a grep of `CMakeLists.txt` and the Rust
+  manifests for `vulkan`, `openmp`/`gomp`, `hipblas` and `rocblas`
+  finds no hits; plugins link only `-pthread` plus the HIP
+  runtime from `ROCM_PATH` (via `hipcc`), and the Rust binary
+  links the image codecs statically under
+  `CRUCIBLE_STATIC_CODECS=1` (`rust/crucible-server/build.rs:14,28-35`:
+  `jpeg`, `z`, `webpdemux`, `webp`, plus `sharpyuv` when present).
+  So no extra package dependencies beyond
+  `strixd-rocm-nightly-gfx1151` are declared (inventing none,
+  like R3/R4 project-maya). Build-time codec dev libraries follow
+  upstream's rust stage (`Dockerfile:37`): on the Ubuntu 24.04
+  nightly base the verified names are `libjpeg-turbo8-dev`
+  (candidate `2.1.5-2ubuntu2` in `ubuntu:24.04`;
+  `libjpeg62-turbo-dev` has no candidate there — verified with
+  `apt-cache policy` in a stock `ubuntu:24.04` container),
+  `zlib1g-dev`, `libwebp-dev` (plus `libsharpyuv-dev`); the
+  static archives `libjpeg.a`/`libz.a`/`libwebp.a`/
+  `libwebpdemux.a`/`libsharpyuv.a` were verified present in
+  `/usr/lib/x86_64-linux-gnu/` after installing them there.
+- Submodules: none — no `.gitmodules` file and
+  `git submodule status` is empty (verified in the clone);
+  `third_party/` is committed in-tree, so the `Dockerfile` runs
+  no submodule init (contrast R3).
+- Licence: Apache-2.0 — `LICENSE:2` ("Apache License, Version
+  2.0"), `rust/Cargo.toml:12` `license = "Apache-2.0"`,
+  `Dockerfile.ghcr:173` image label, and
+  `gh api repos/jaedync/crucible-strix-halo/license` reporting
+  SPDX `Apache-2.0` (verified 2026-12-21). The template's
+  `Apache-2.0` was already correct and is kept; the upstream
+  `LICENSE` ships in the payload at
+  `/opt/strixd/runners/crucible-strix-halo/bin/LICENSE` (like
+  R3/R4).
+
+## R5 — configuration, version, and base-image decisions (2026-12-21)
+
+- Single configuration: like R3, `crucible-strix-halo` is fixed
+  `rocm-gfx1151` (upstream targets gfx1151 only; no Vulkan build
+  exists — see the grep evidence above), so there is no
+  `--configuration` flag and no Vulkan branch in the renderer:
+  `CONFIGURATION` is hard-set and the default OCI tag is
+  `<sanitized-version>-rocm-gfx1151`, untruncated (an over-length
+  tag is rejected on the OCI path, never truncated).
+- Base image: `build.sh` resolves `BASE_IMAGE` fully (R3/R4
+  pattern): `ROCM_IMAGE` if set, else explicit `BASE_IMAGE`,
+  else `ghcr.io/heretek-ai/strixd-rocm-nightly-gfx1151:<sanitized
+  ROCM_VERSION>` (resolved live via
+  `scripts/resolve-rocm-nightly.sh` under `timeout 120` when
+  neither is set, exit status preserved).
+- Depends: both packagers declare
+  `strixd-rocm-nightly-gfx1151` plus the R3/R4 version pin
+  (`>= <pin>` deb / `>= <pin>` rpm; default pin = resolved
+  `ROCM_VERSION`, `--pin-rocm-version=` disables). The unpinned
+  base entry stays alongside the pin, exactly as R3/R4. No other
+  runtime deps (verified above: no Vulkan/OpenMP/hipblas/rocblas,
+  codecs statically linked).
+- Renderer: R3's hardened renderer copied verbatim (anchor/tag
+  strip, quote-aware flow split, any-indent block items,
+  inferred packager indent + lowercase normalize, duplicate
+  rejection, flow-mapping rejection with anchors allowed,
+  comment/blank skipping in all scans including section
+  boundaries, first-token ROCm identity, version-FIELD check,
+  final-list ROCm gate), adapted only at: staging placeholders
+  (`./build/crucible-strix-halo/bin/` and
+  `./build/crucible-strix-halo/lib/crucible/`, both slash forms,
+  whole-scalar quoted — the gufo second-placeholder pattern),
+  and `_required` = the ROCm pin only.
+- Version derivation/sanitization identical to R3/R4 (explicit
+  `RUNNER_VERSION` wins; version-like `UPSTREAM_REF` derives
+  with leading `v` stripped; otherwise `0.1.0`;
+  whitespace/`/`/`\`/leading-non-digit/`..` rejected).
+- Upstream commit: resolved via the GitHub API
+  (`repos/<owner>/commits/<ref>`, `timeout 30 curl --proto
+  '=https' --proto-redir '=https' --max-time 30`, exit preserved)
+  and passed as `UPSTREAM_COMMIT` (R3 `fetch`+`checkout
+  FETCH_HEAD` pattern). `UPSTREAM_REPO` defaults to
+  `jaedync/crucible-strix-halo`, env overridable.
+- `--skip-oci` path: `--bin-dir`/`CRUCIBLE_BIN_DIR` supplies the
+  engine root holding `bin/crucible` plus
+  `lib/crucible/libcrucible_*.so` (all six) and `bin/LICENSE`
+  when present (gufo tree-root pattern). Smoke = ELF + `ldd`
+  (static-safe) on every required file, plus `crucible --help`
+  and `crucible --version` (both exit 0, verified above) on the
+  binary; a missing plugin fails (exit 1).
+- `Dockerfile` build parallelism: `BUILD_JOBS` build arg
+  defaults to `1`, mirroring upstream's `Dockerfile:11` (each HIP
+  compile needs several GB of RAM); raise it only on larger
+  hosts. The toolchain is removed only in the final cleanup
+  layer (never mid-build, per the R4 rustup lesson).
+
+## R5 — Verification performed (2026-12-21)
+
+- `shellcheck runners/crucible-strix-halo/build.sh` exits 0;
+  `./runners/crucible-strix-halo/build.sh --help` exits 0 and
+  the help text matches the implemented flags.
+- Stub packaging with `nfpm` 2.49.2 (`--skip-oci --bin-dir
+  <stub-root>` with stub ELF trees from copies of `/usr/bin/true`
+  under the verified names `bin/crucible`,
+  `lib/crucible/libcrucible_{qwen4,flashnext,glm5next,inkling2,
+  deepseekv41,nemochonk}.so`, plus `bin/LICENSE`; `ROCM_VERSION`
+  set) produced `.deb` and `.rpm` under
+  `<out>/rocm-gfx1151/` (exit 0). Inspected with `ar`/`tar`
+  (deb) and `rpm -qp --requires`/`rpm2cpio` (rpm): both carry
+  `Depends`/`Requires: strixd-rocm-nightly-gfx1151` +
+  `strixd-rocm-nightly-gfx1151 (>= 10.4.0a20261221)` /
+  `>= 10.4.0a20261221`; payloads land at
+  `/opt/strixd/runners/crucible-strix-halo/bin/{crucible,LICENSE}`
+  and `/opt/strixd/runners/crucible-strix-halo/lib/crucible/libcrucible_*.so`;
+  the rpm `LICENSE` tag is `Apache-2.0`.
+- Bad inputs verified non-zero: unknown flag (exit 2), bad
+  version `1.0/bad` and `-1.0` (exit 1), invalid
+  `--upstream-commit` (exit 1), bad `--pin-rocm-version`
+  (exit 1), `--skip-oci` without `--bin-dir` (exit 1), a missing
+  required plugin sibling (`libcrucible_nemochonk.so` removed;
+  exit 1), and an over-length version OCI tag (exit 1).
+- `docker build --check runners/crucible-strix-halo` passes
+  ("Check complete, no warnings found"; lint only, no build run).
+- Upstream apt/static-codec facts were verified in a stock
+  `ubuntu:24.04` container (`apt-cache policy` candidates and
+  the presence of the static `.a` archives listed above); the
+  rustup installer pin (`ebecdaf4…4283a1`) was re-verified
+  against the live `https://sh.rustup.rs` download on this date.
+- Not verified: a real OCI build (full ROCm base pull + the two
+  CMake/HIP plugin configurations + the cargo release build
+  with static codecs + in-image smoke) was not run — only the
+  stub packaging path, upstream source reading, and Dockerfile
+  lint were exercised locally. A real OCI build remains for R6
+  CI verification, together with `ldd` captures of the real
+  binary and plugins.
+- SonarCloud (`docker:S8549` on the cargo build): the Rust build
+  now passes `--locked`, so the resolved dependency versions are
+  pinned by the checked-in Cargo.lock instead of floating. (The
+  same flag is already used for gufo's `rust_bundle` upstream:
+  `cargo build --locked`.) Long-line Docker smells in the new
+  file were split; the `PATH`/`LD_LIBRARY_PATH` ENV lines remain
+  long, matching every sibling Dockerfile.
+
+## R6 — nightly orchestrator, channel convention, and gate schema (2026-12-21)
+
+- Channel shape (prevailing, supersedes the R1-note suggestion to
+  write `sha`/`tag` keys): the sibling `strixd-core` contract
+  (`../strixd/crates/strixd-core/src/lib.rs`, re-verified this
+  session) defines `RunnerRelease` as exactly
+  `{version?, url?, sha256?}` with `validate()` requiring a
+  non-blank whitespace-free `version`, a valid `https://` `url`,
+  and 64 lowercase hex `sha256`. The updater therefore writes ONLY
+  those three keys:
+  - `version` = the upstream latest-release **tag** when the engine
+    has releases, else the upstream **HEAD sha** of the commit that
+    was built (this is why `version` may hold a sha: it is the
+    checker's change-detection key — see below); for `rocm_base`,
+    the resolved ROCm version (`10.4.0a20261221` at verification).
+  - `url` = the GitHub Release asset URL of the `.deb`.
+  - `sha256` = the SHA-256 digest of that `.deb` artifact (the
+    `.rpm` digest is not recorded; both artifacts ship in the same
+    release and Packages/repodata carry their own sums).
+- Checker agreement (minimal fix on this branch): the object branch
+  of `scripts/check-upstream-changes.sh` previously compared a
+  `version`-only entry against the latest **tag** only, so a
+  sha-valued `version` (untagged engines) never matched. It now
+  ALSO accepts `version == upstream HEAD sha`. Proved live (2026-
+  12-21, real checker + real `runners.json` copies, ROCm base pinned
+  current): `{version: <llama.cpp HEAD d106dbe…>}` and
+  `{version: v1.2.0}` both suppress `llama-cpp-rocm-gfx1151` from
+  the matrix; `{version: 1111…}` keeps it. (An earlier fixture run
+  left `.rocm_base` null, which correctly forces every
+  `rocm-gfx1151` runner changed via the ROCm-change rule — kept as
+  evidence of that interaction, not a checker bug.)
+- Matrix mapping: the checker emits
+  `{id, engine, upstream_repo, configuration, recipe_dir,
+  upstream_sha, upstream_tag, rocm_version, rocm_url,
+  rocm_filename}` per changed target (ROCm base:
+  `id`/`engine` = `rocm-nightly-gfx1151`, `configuration` =
+  `rocm-gfx1151`, `upstream_*` null). `nightly-build.yml` feeds
+  that array verbatim into `strategy.matrix.include`; every matrix
+  field reaches `run:` shells via `env:` only (never `${{ }}`
+  interpolation into shell text).
+- Build dispatch (flags verified from each `build.sh --help`, not
+  guessed): ROCm base → `scripts/build-rocm-base.sh --push`
+  (matrix `rocm_version`/`rocm_url` exported as
+  `ROCM_VERSION`/`ROCM_TARBALL_URL`); llama-cpp →
+  `runners/llama-cpp/build.sh --configuration <cfg>`; libosmos →
+  `runners/libosmos/build.sh` (no `--configuration` flag exists);
+  project-maya/gufo → respective `build.sh --configuration <cfg>`;
+  crucible-strix-halo → `runners/crucible-strix-halo/build.sh` (no
+  `--configuration` flag). All engine builds get
+  `--upstream-ref <tag-or-sha> --runner-version <derived> --push`;
+  `rocm-gfx1151` legs additionally get `--rocm-version <matrix
+  rocm_version>`. Push uses each `build.sh`'s own `--push` path
+  (after `docker/login-action` with `secrets.GITHUB_TOKEN`), not a
+  separate build-push action, so image tagging stays owned by the
+  R1–R5 scripts. `project-maya-vulkan`/`gufo-vulkan` are skipped
+  with `::warning::` (R4 verified no upstream Vulkan) instead of
+  failing the nightly; any other build failure fails its matrix
+  leg and blocks `publish` (`needs: build`).
+- Derived package version: `build.sh` sanitization requires a
+  leading digit, so when the upstream tag is not version-like (or
+  absent) the workflow passes `--runner-version 0.0.0+<run_id>`;
+  the registry `version` (tag/sha) is recorded independently by the
+  publish job. This keeps nfpm packaging working for untagged
+  engines without inventing a fake registry version.
+- nfpm install in CI: pinned `2.49.2` tarball downloaded over HTTPS
+  and verified against the upstream `checksums.txt` before use
+  (x86_64 `494554fc…ca1c15`, arm64 `c8fbda66…cefde` — verified by
+  downloading the checksum file and the tarball this session;
+  `sha256sum -c` exit 0 locally too).
+- Action pins (all full 40-hex, re-verified live via
+  `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` this session;
+  none had moved): checkout `3d3c42e5…` (# v7.0.1, already used),
+  docker/login-action `8aa5831f…` (# v4.8.0),
+  mozilla-actions/sccache-action `fd026686…` (# v0.0.11),
+  actions/upload-artifact `ea165f8d…` (# v4),
+  actions/download-artifact `d3f86a10…` (# v4),
+  actions/configure-pages `983d7736…` (# v5),
+  actions/upload-pages-artifact `56afc609…` (# v3),
+  actions/deploy-pages `d6db9016…` (# v4). All are within the
+  `Heretek-AI/.github` org allowlist patterns (verified against
+  `org-actions-allowlist.json` on `main`) or github-owned.
+  `docker/build-push-action` and `docker/setup-buildx-action` are
+  NOT used (build.sh owns the OCI build+push), so no pin is needed.
+  `softprops/action-gh-release` was initially used but zizmor flags
+  it `superfluous-actions` (info severity, still non-zero exit,
+  which fails the lefthook `workflow-audit` gate); the release step
+  therefore uses the runner-preinstalled `gh release create` CLI.
+- Release naming: `nightly-YYYYMMDD-<run_id>` (UTC date + run id),
+  a prerelease holding every built target's `.deb`/`.rpm`. The
+  registry `url` is derived deterministically as
+  `https://github.com/<repo>/releases/download/<tag>/<deb-file>`.
+- Bot commit (no org precedent found — searched
+  `Heretek-AI/.github` and `Heretek-AI/strixd` workflow trees for
+  `runners.json`/`git push`/`[skip ci]`/`contents: write` patterns
+  this session; only `contents: write` scoped jobs exist, no
+  established registry-commit pattern): the publish/promote jobs
+  carry `contents: write` (top level stays `contents: read`),
+  configure `github-actions[bot]`, `git add runners.json` (explicit
+  path only), `git commit --signoff`, and push with the
+  `x-access-token` URL form. Pushes made with `GITHUB_TOKEN` do NOT
+  retrigger workflows (GitHub anti-loop rule), so the `[skip ci]`
+  in the message is belt-and-braces, not the loop guard. Checkouts
+  elsewhere use `persist-credentials: false`; the pushback steps
+  authenticate via the env-injected token in the push URL instead
+  of persisted credentials.
+- `publish-apt-rpm-repo.sh` format decisions: APT layout
+  `apt/dists/nightly/{Release,InRelease,main/binary-<arch>/
+  Packages[.gz]}` + `apt/pool/main/<files>` (copies; Pages serves
+  them directly). The `Release` is unsigned (`InRelease` is its
+  twin): no GPG key exists in CI yet, so apt clients must trust the
+  Pages origin (documented limitation; signing is a follow-up once
+  a key is provisioned). Scanner: `dpkg-scanpackages` when present
+  (CI installs `dpkg-dev`), else a python3-stdlib fallback that
+  opens the `ar` archive and reads `control.tar.*` — exercised
+  locally this session (this host has neither `dpkg-scanpackages`
+  nor `dpkg-deb`; the fallback produced valid `Packages` for two
+  stub `.deb`s). `Release` SHA256 section is always computed with
+  python3 stdlib, paths sorted, fixed header order; `REPO_DATE`
+  env overrides the `Date:` header for reproducible local tests.
+  RPM: `createrepo_c` (or `createrepo`) when present — CI installs
+  `createrepo-c`; without it the script exits 1 loudly with an
+  install hint (verified locally: rc=1, no partial output). A
+  hand-rolled repomd/primary writer was rejected as too deep a
+  format to get silently wrong. The full path was verified locally
+  with a Fedora-46 `createrepo_c` 1.2.6 extracted to scratch
+  (`repodata/repomd.xml` + `primary.xml.zst` for two stub `.rpm`s;
+  ubuntu-24.04's createrepo-c ships gzip primary — either encoding
+  is standard repomd).
+- Verified-gate schema (`strixd.verified-gate.v1`, defined here;
+  consumed by `strixd` M11 "Export verified Gate Report (JSON)"):
+  required fields — `schema` (must equal
+  `"strixd.verified-gate.v1"`), `runner_id` (string; must match the
+  dispatch input AND the nightly entry id), `result`
+  (`"pass"`|`"fail"`; promotion requires `"pass"`), `sha256` (64
+  lowercase hex; must EQUAL the current nightly `sha256` — promote
+  exactly what was gated), `version` (non-blank, no whitespace;
+  must equal nightly `version`). Optional: `url` (https; when
+  present must equal nightly `url`), `hardware` (object, e.g.
+  `{vendor_id, device}`), `evaluated_at` (RFC 3339 string),
+  `metrics` (free-form object). Unknown top-level keys are ignored
+  (forward-compatible). Validation lives in
+  `scripts/validate-gate-report.py` (stdlib only, no network);
+  `promote-verified.yml` is dispatch-only (no `workflow_run`
+  trigger) with inputs `runner_id` + `gate_report_url` (https,
+  downloaded with `--proto '=https' --proto-redir '=https'
+  --max-time 60 --retry 2`).
+- `scripts/update-runners-json.py` (stdlib only, no network):
+  `--id` accepts a runner id or `rocm_base`
+  (`rocm-nightly-gfx1151` alias); `--channel verified` without
+  explicit values copies nightly exactly; explicit verified values
+  must match nightly unless `--force`. Writes are atomic (temp
+  file in the same directory + `os.replace` + fsync), preserve key
+  order and `indent=2` + trailing newline formatting, print the
+  resulting entry JSON, and are idempotent. Stub matrix verified
+  locally (mktemp copy): nightly set (runner + rocm_base), verified
+  copy identical, verified-mismatch/bad-sha/bad-url/bad-version/
+  unknown-id all rc=1, idempotent rerun rc=0, no temp leftovers,
+  `jq empty` + the ci.yml structural check pass after updates.
+  Gate validator stub matrix also verified (pass/fail-result/
+  sha-mismatch/schema-mismatch/id-mismatch).
+- Verification performed (2026-12-21, this branch):
+  - `shellcheck scripts/*.sh` exit 0; `bash -n` on all touched
+    scripts clean; `python3 -m py_compile` clean on both new
+    python scripts.
+  - `actionlint .github/workflows/*.yml` exit 0 (both new
+    workflows, including the reusable-call format it otherwise
+    warns on — the lefthook ignore for that one message was not
+    needed).
+  - `uvx zizmor@1.33.1` on both workflows: `No findings to report`
+    (rc=0) after the `gh release create` switch; 4 suppressed are
+    the repo-baseline advisories.
+  - Updater + gate-validator stub matrices and the publisher stub
+    run above; checker fixtures in the checker bullet above.
+- Not verified (requires main-branch context / secrets; do not read
+  silence here as success): a live nightly run end-to-end (real
+  OCI builds of the multi-GB ROCm base + all engines, GHCR pushes,
+  the dated GitHub Release, the bot commit to `main`, and the
+  Pages deploy); `resolve-runner.yml` routing to a real `stx-halo`
+  host (the probe degrades to `ubuntu-24.04` without
+  `RUNNER_PROBE_TOKEN`); a real `promote-verified.yml` dispatch
+  against a live gate report; GPG-signed APT `Release` (unsigned
+  by design until a key exists); `createrepo-c`/`dpkg-scanpackages`
+  from ubuntu-24.04 apt (locally verified via Fedora createrepo_c +
+  the stdlib fallback scanner instead).
+- Reviewer fixes (before PR): the change matrix is emitted
+  compact (`jq -c .`) — pretty JSON in `$GITHUB_OUTPUT` truncated
+  at the first newline and broke `fromJson` on the cron path;
+  release assets are staged per-target (`packages-<id>.tar.gz`
+  carrying that target's exact `.deb`/`.rpm`, registry URL points
+  at the tarball) so same-basename configurations cannot
+  overwrite each other; the publisher stages per-target
+  subdirectories in both pool and rpm trees and scans from the
+  apt root so `Filename:` resolves correctly (the fallback
+  scanner now emits MD5sum/SHA256 and honors `APT_COMPONENT`);
+  the landing page and script comments now give the
+  `[trusted=yes]` source line apt actually requires for the
+  unsigned repo; the updater re-validates the copied triple on
+  promote and both validators use `\Z`-anchored sha256 matching
+  (a trailing newline no longer sneaks past); `evaluated_at` is
+  parsed as RFC 3339 (seconds optional, offset or `Z`); the two
+  ROCm-base runner-id aliases are interchangeable in gate
+  reports; bot checkouts pin `ref: main` and both registry
+  writers share one concurrency group; release creation is
+  rerun-safe (reuse + `upload --clobber`); the publisher resolves
+  `createrepo_c` before creating any output (no partial tree on
+  the loud-fail path); and the `force_all` matrix is projected to
+  the checker's emitted shape (no nested `channels`).
 
 ## R2 — renderer parity port (2026-12-21)
 

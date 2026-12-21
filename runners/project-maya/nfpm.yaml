@@ -7,7 +7,7 @@ priority: optional
 maintainer: "Heretek-AI <maintainers@heretek-ai.org>"
 description: "project-maya tiered-memory MoE inference Engine Runner for AMD Strix Halo (gfx1151)."
 homepage: "https://github.com/mw00/project-maya"
-license: "Apache-2.0"
+license: "MIT"
 depends:
   - strixd-rocm-nightly-gfx1151
 

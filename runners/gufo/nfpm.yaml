@@ -7,12 +7,16 @@ priority: optional
 maintainer: "Heretek-AI <maintainers@heretek-ai.org>"
 description: "gufo AMD Ryzen AI multi-modal inference Engine Runner for Strix Halo (gfx1151)."
 homepage: "https://github.com/gufo-org/gufo"
-license: "Apache-2.0"
+license: "MIT"
 depends:
   - strixd-rocm-nightly-gfx1151
 
 contents:
   - src: ./build/gufo/bin/
     dst: /opt/strixd/runners/gufo/bin
+    file_info:
+      mode: 0755
+  - src: ./build/gufo/lib/gufo/
+    dst: /opt/strixd/runners/gufo/lib/gufo
     file_info:
       mode: 0755
