@@ -307,7 +307,7 @@ if [ -z "$IMAGE_TAG" ]; then
   # The default tag carries the configuration so rocm-gfx1151 and
   # vulkan builds of the same version never share a tag.
   bare_tag="$(printf '%s' "$RUNNER_VERSION" | sed -E 's/[^A-Za-z0-9._-]+/-/g')"
-  IMAGE_TAG="$(printf '%s-%s' "$bare_tag" "$CONFIGURATION" | cut -c1-128)"
+  IMAGE_TAG="$(printf '%s-%s' "$bare_tag" "$CONFIGURATION")"
 fi
 if [ "$skip_oci" = false ]; then
   [[ "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || die "invalid OCI IMAGE_TAG: $IMAGE_TAG"
@@ -481,51 +481,170 @@ text, n2 = re.subn(r"""(?:"\./build/llama-cpp/bin"|'\./build/llama-cpp/bin'|\./b
 if n1 + n2 == 0:
     sys.stderr.write("ERROR: staging path placeholder ./build/llama-cpp/bin not found in nfpm config\n")
     sys.exit(1)
-if configuration == "vulkan":
-    lines = [ln for ln in text.splitlines() if ln.strip() != "- strixd-rocm-nightly-gfx1151"]
-    fixed = []
+# Per-packager deps (verified with nfpm 2.49.2: overrides.depends
+# replaces the base depends list): build each packager's list from the
+# template's base depends and any existing overrides.depends, then add
+# the required runtime deps (Vulkan loader for vulkan; OpenMP runtime
+# for both -- GGML_OPENMP defaults ON upstream). An existing overrides
+# mapping is merged in place (unrelated packager settings preserved,
+# no duplicate top-level keys); one is created only when absent.
+def _top_key_range(lines, name):
+    start = None
     for i, ln in enumerate(lines):
-        if ln.rstrip() == "depends:":
-            nxt = lines[i + 1] if i + 1 < len(lines) else ""
-            if not nxt.lstrip().startswith("- "):
-                fixed.append("depends: []")
-                continue
-        fixed.append(ln)
-    text = "\n".join(fixed) + "\n"
-    # Per-packager deps (verified with nfpm 2.49.2: overrides.depends
-    # replaces the base depends list): the Vulkan loader is linked
-    # dynamically (ggml-vulkan links Vulkan::Vulkan) and GGML_OPENMP
-    # defaults ON, so both need explicit runtime package deps.
-    overrides = (
-        "overrides:\n"
-        "  deb:\n"
-        "    depends:\n"
-        "      - libvulkan1\n"
-        "      - libgomp1\n"
-        "  rpm:\n"
-        "    depends:\n"
-        "      - vulkan-loader\n"
-        "      - libgomp\n"
-    )
-elif "strixd-rocm-nightly-gfx1151" in text:
-    # overrides.depends replaces the base list, so the ROCm base dep
-    # is repeated per packager alongside the OpenMP runtime (deb
-    # libgomp1 / rpm libgomp; GGML_OPENMP defaults ON upstream).
-    overrides = (
-        "overrides:\n"
-        "  deb:\n"
-        "    depends:\n"
-        "      - strixd-rocm-nightly-gfx1151\n"
-        "      - libgomp1\n"
-        "  rpm:\n"
-        "    depends:\n"
-        "      - strixd-rocm-nightly-gfx1151\n"
-        "      - libgomp\n"
-    )
+        if re.match(r"^" + re.escape(name) + r":($|\s)", ln):
+            start = i
+            break
+    if start is None:
+        return None
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        if re.match(r"^[A-Za-z0-9_-]+:($|\s)", lines[j]):
+            end = j
+            break
+    return start, end
+
+
+def _parse_list(lines, i, item_indent):
+    m = re.match(r"^\s*[A-Za-z0-9_-]+:\s*(.*)$", lines[i])
+    inline = m.group(1).strip() if m else ""
+    if inline.startswith("[") and inline.endswith("]"):
+        inner = inline[1:-1].strip()
+        items = (
+            [x.strip().strip("\"'") for x in inner.split(",") if x.strip()]
+            if inner
+            else []
+        )
+        return items, i + 1
+    items = []
+    j = i + 1
+    pat = re.compile(r"^" + " " * item_indent + r"-\s*(.+?)\s*$")
+    while j < len(lines):
+        mm = pat.match(lines[j])
+        if not mm:
+            break
+        items.append(mm.group(1).strip().strip("\"'"))
+        j += 1
+    return items, j
+
+
+def _render_list(key_indent, key, items, item_indent):
+    if not items:
+        return [" " * key_indent + key + ": []"]
+    return [" " * key_indent + key + ":"] + [
+        " " * item_indent + "- " + x for x in items
+    ]
+
+
+def _dedupe(seq):
+    seen, out = set(), []
+    for x in seq:
+        if x not in seen:
+            seen.add(x)
+            out.append(x)
+    return out
+
+
+_lines = text.splitlines()
+_base_rng = _top_key_range(_lines, "depends")
+if _base_rng is None:
+    _base_deps, _base_at, _base_end = [], None, None
 else:
-    sys.stderr.write("ERROR: rocm-gfx1151 config must depend on strixd-rocm-nightly-gfx1151\n")
-    sys.exit(1)
-text = text.rstrip("\n") + "\n" + overrides
+    _base_at = _base_rng[0]
+    _base_deps, _base_end = _parse_list(_lines, _base_at, 2)
+if configuration == "vulkan":
+    _effective_base = [d for d in _base_deps if d != "strixd-rocm-nightly-gfx1151"]
+    _required = {"deb": ["libvulkan1", "libgomp1"], "rpm": ["vulkan-loader", "libgomp"]}
+else:
+    _effective_base = list(_base_deps)
+    if "strixd-rocm-nightly-gfx1151" not in _effective_base:
+        sys.stderr.write(
+            "ERROR: rocm-gfx1151 config must depend on strixd-rocm-nightly-gfx1151\n"
+        )
+        sys.exit(1)
+    _required = {"deb": ["libgomp1"], "rpm": ["libgomp"]}
+_existing = {"deb": [], "rpm": []}
+_ov_rng = _top_key_range(_lines, "overrides")
+if _ov_rng is not None:
+    _s, _e = _ov_rng
+    for _packager in ("deb", "rpm"):
+        _head = None
+        for _i in range(_s + 1, _e):
+            if re.match(r"^  " + _packager + r":($|\s)", _lines[_i]):
+                _head = _i
+                break
+        if _head is None:
+            continue
+        _sec_end = _e
+        for _j in range(_head + 1, _e):
+            if re.match(r"^  \S", _lines[_j]) or re.match(r"^\S", _lines[_j]):
+                _sec_end = _j
+                break
+        for _i in range(_head + 1, _sec_end):
+            if re.match(r"^    depends:($|\s)", _lines[_i]):
+                _existing[_packager], _ = _parse_list(_lines, _i, 6)
+                break
+_final = {
+    p: _dedupe(_effective_base + _existing[p] + _required[p]) for p in ("deb", "rpm")
+}
+if _base_rng is None:
+    _lines = _lines + _render_list(0, "depends", _effective_base, 2)
+else:
+    _lines = (
+        _lines[:_base_at]
+        + _render_list(0, "depends", _effective_base, 2)
+        + _lines[_base_end:]
+    )
+_ov_rng = _top_key_range(_lines, "overrides")
+if _ov_rng is None:
+    _block = ["overrides:"]
+    for _p in ("deb", "rpm"):
+        _block.append("  " + _p + ":")
+        _block += _render_list(4, "depends", _final[_p], 6)
+    _lines = _lines + _block
+else:
+    _s, _e = _ov_rng
+    _sections = {}
+    _i = _s + 1
+    while _i < _e:
+        _m = re.match(r"^  ([A-Za-z0-9_-]+):($|\s)", _lines[_i])
+        if _m:
+            _sec_end = _e
+            for _j in range(_i + 1, _e):
+                if re.match(r"^  \S", _lines[_j]) or re.match(r"^\S", _lines[_j]):
+                    _sec_end = _j
+                    break
+            _sections[_m.group(1)] = (_i, _sec_end)
+            _i = _sec_end
+        else:
+            _i += 1
+    _new_block = [_lines[_s]]
+    for _name in sorted(_sections, key=lambda n: _sections[n][0]):
+        _hs, _he = _sections[_name]
+        _sec = _lines[_hs:_he]
+        if _name in _final:
+            _dep_rel = None
+            for _k in range(1, len(_sec)):
+                if re.match(r"^    depends:($|\s)", _sec[_k]):
+                    _dep_rel = _k
+                    break
+            if _dep_rel is None:
+                _sec = (
+                    [_sec[0]] + _render_list(4, "depends", _final[_name], 6) + _sec[1:]
+                )
+            else:
+                _, _vend = _parse_list(_lines, _hs + _dep_rel, 6)
+                _sec = (
+                    _sec[:_dep_rel]
+                    + _render_list(4, "depends", _final[_name], 6)
+                    + _sec[_vend - _hs :]
+                )
+        _new_block += _sec
+    for _p in ("deb", "rpm"):
+        if _p not in _sections:
+            _new_block.append("  " + _p + ":")
+            _new_block += _render_list(4, "depends", _final[_p], 6)
+    _lines = _lines[:_s] + _new_block + _lines[_e:]
+text = "\n".join(_lines) + "\n"
 if "${RUNNER_VERSION" in text or "$RUNNER_VERSION" in text:
     sys.stderr.write("ERROR: unrendered RUNNER_VERSION placeholder in nfpm config\n")
     sys.exit(1)

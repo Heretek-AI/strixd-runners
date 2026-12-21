@@ -321,4 +321,12 @@ project at `UPSTREAM_REF` (empty = default branch HEAD).
   (rpm) instead of an empty `depends: []` base list; and
   `GGML_OPENMP` defaults ON (`ggml/CMakeLists.txt:250`), so both
   configurations declare the OpenMP runtime (`libgomp1` deb /
-  `libgomp` rpm).
+  `libgomp` rpm). The renderer merges those lists into any existing
+  template `overrides:` mapping (preserving unrelated packager
+  settings, never duplicating the top-level key) and starts from the
+  template's base `depends:` (minus the ROCm dep for `vulkan`), so
+  extra template dependencies survive; verified against template
+  variants with extra base deps and pre-existing `overrides:`.
+  The default OCI tag is not truncated to 128 chars: an over-length
+  version-plus-configuration tag is rejected by validation on the
+  OCI path instead of silently losing its configuration suffix.
