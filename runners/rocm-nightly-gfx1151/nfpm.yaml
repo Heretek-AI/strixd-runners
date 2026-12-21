@@ -1,7 +1,7 @@
 name: strixd-rocm-nightly-gfx1151
 arch: amd64
 platform: linux
-version: "${ROCM_VERSION:-0.0.0}"
+version: "${ROCM_VERSION}"
 section: libs
 priority: optional
 maintainer: "Heretek-AI <maintainers@heretek-ai.org>"

@@ -6,7 +6,7 @@ set -euo pipefail
 TARGET_ARCH="${1:-gfx1151}"
 INDEX_URL="${ROCM_TARBALL_INDEX_URL:-https://nightly.repo.amd.com/rocm/core/tarball/}"
 
-html="$(curl -fsSL "$INDEX_URL")"
+html="$(curl --proto '=https' --proto-redir '=https' --max-time 30 -fsSL "$INDEX_URL")"
 
 # Extract the embedded JS `const files = [...]` array and select the newest
 # non-test tarball matching therock-dist-linux-<arch>-<version>.tar.gz.
@@ -21,7 +21,7 @@ html = sys.stdin.read()
 
 match = re.search(r"const\s+files\s*=\s*(\[.*?\]);", html, re.S)
 if not match:
-    sys.stderr.write("ERROR: could not locate `const files = [...]` in AMD tarball index\n")
+    sys.stderr.write("ERROR: could not locate const files = [...] in AMD tarball index\n")
     sys.exit(1)
 
 files = json.loads(match.group(1))
