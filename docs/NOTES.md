@@ -334,4 +334,16 @@ project at `UPSTREAM_REF` (empty = default branch HEAD).
   lists, applies the `vulkan` ROCm exclusion to the combined
   base-plus-override lists, and rejects flow-style `overrides:`
   mappings with a clear error instead of emitting invalid YAML
-  (all verified with template variants).
+  (all verified with template variants). The `vulkan` ROCm
+  exclusion filters by package identity (first token), so
+  version-constrained dependencies are excluded too (`name (>=
+  v)` deb form, `name >= v` rpm form, verified in per-packager
+  overrides for both configurations; the same identity check
+  gates the `rocm-gfx1151` requirement). YAML anchors/tags on
+  `overrides:` and packager headers (`overrides: &packagers`,
+  `deb: &common`) are accepted as block-mapping properties;
+  only a remaining `{`/`[` inline value is rejected as
+  flow-style. Note: a Debian-style constraint in the shared base
+  `depends:` list is rejected by `nfpm`'s rpm packager itself
+  (`Rpm: malformed relation ... (>= ...)`), so constraints
+  belong in the per-packager `overrides:` lists.

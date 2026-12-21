@@ -558,12 +558,19 @@ if _base_rng is None:
 else:
     _base_at = _base_rng[0]
     _base_deps, _base_end = _parse_list(_lines, _base_at, 2)
+def _is_rocm_dep(dep):
+    # Package identity is the first token: deb form is
+    # "name (>= 1.0.0)", rpm form is "name >= 1.0.0".
+    parts = dep.strip().split()
+    return bool(parts) and parts[0] == "strixd-rocm-nightly-gfx1151"
+
+
 if configuration == "vulkan":
-    _effective_base = [d for d in _base_deps if d != "strixd-rocm-nightly-gfx1151"]
+    _effective_base = [d for d in _base_deps if not _is_rocm_dep(d)]
     _required = {"deb": ["libvulkan1", "libgomp1"], "rpm": ["vulkan-loader", "libgomp"]}
 else:
     _effective_base = list(_base_deps)
-    if "strixd-rocm-nightly-gfx1151" not in _effective_base:
+    if not any(_is_rocm_dep(d) for d in _effective_base):
         sys.stderr.write(
             "ERROR: rocm-gfx1151 config must depend on strixd-rocm-nightly-gfx1151\n"
         )
@@ -594,7 +601,7 @@ _final = {}
 for _p in ("deb", "rpm"):
     _combined = _effective_base + _existing[_p] + _required[_p]
     if configuration == "vulkan":
-        _combined = [d for d in _combined if d != "strixd-rocm-nightly-gfx1151"]
+        _combined = [d for d in _combined if not _is_rocm_dep(d)]
     _final[_p] = _dedupe(_combined)
 if _base_rng is None:
     _lines = _lines + _render_list(0, "depends", _effective_base, 2)
@@ -627,19 +634,28 @@ else:
             _i = _sec_end
         else:
             _i += 1
-    _ov_head_val = re.match(r"^overrides:\s*(.+)$", _lines[_s])
-    if (
-        _ov_head_val
-        and _ov_head_val.group(1).strip()
-        and not _ov_head_val.group(1).strip().startswith("#")
-    ):
+    def _flow_header_value(raw):
+        # Strip leading YAML anchor/tag properties (&anchor, !tag,
+        # !!str) and comments; only a remaining { or [ value is an
+        # inline flow mapping/sequence header.
+        toks = raw.strip().split()
+        k = 0
+        while k < len(toks) and (toks[k].startswith("&") or toks[k].startswith("!")):
+            k += 1
+        rest = " ".join(toks[k:]).strip()
+        if rest.startswith("#"):
+            return ""
+        return rest
+
+    _ov_head_val = re.match(r"^overrides:\s*(.*)$", _lines[_s])
+    if _ov_head_val and _flow_header_value(_ov_head_val.group(1))[:1] in ("{", "["):
         sys.stderr.write(
             "ERROR: flow-style overrides mapping in nfpm config is unsupported; use block style\n"
         )
         sys.exit(1)
     for _nm, _rng2 in _sections.items():
-        _hv = re.match(r"^  [A-Za-z0-9_-]+:\s*(.+)$", _lines[_rng2[0]])
-        if _hv and _hv.group(1).strip() and not _hv.group(1).strip().startswith("#"):
+        _hv = re.match(r"^  [A-Za-z0-9_-]+:\s*(.*)$", _lines[_rng2[0]])
+        if _hv and _flow_header_value(_hv.group(1))[:1] in ("{", "["):
             sys.stderr.write(
                 "ERROR: flow-style overrides." + _nm + " mapping in nfpm config is unsupported; use block style\n"
             )
