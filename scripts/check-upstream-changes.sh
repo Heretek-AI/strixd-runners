@@ -5,7 +5,12 @@
 #
 # A target is "changed" when:
 #   * its channels.nightly is null/missing, or does not match the
-#     current upstream HEAD sha / latest release tag, or
+#     current upstream HEAD sha / latest release tag (object form:
+#     .sha/.commit/.head/.upstream_sha/.commit_sha against HEAD sha,
+#     else .tag/.tag_name/.version/.release/.upstream_tag against the
+#     latest tag — and, since R6, `version` may also hold the HEAD sha
+#     itself when the nightly was built from an untagged commit; see
+#     docs/NOTES.md), or
 #   * (rocm-gfx1151 configuration / the ROCm base itself) the resolved
 #     ROCm nightly version differs from .rocm_base.channels.nightly.
 # Fetch failures degrade to "changed" (with a warning on stderr) so a
@@ -230,7 +235,13 @@ while [ "$i" -lt "$runner_count" ]; do
     if [ -n "$nightly_sha" ]; then
       [ -n "$upstream_sha" ] && [ "$nightly_sha" = "$upstream_sha" ] && upstream_changed=false
     elif [ -n "$nightly_tag" ]; then
-      [ -n "$upstream_tag" ] && [ "$nightly_tag" = "$upstream_tag" ] && upstream_changed=false
+      # `version` may hold the latest tag OR the HEAD sha (R6 nightly
+      # convention: untagged engines record the built commit sha in
+      # `version`). Match either; a mismatch on both stays changed.
+      if { [ -n "$upstream_tag" ] && [ "$nightly_tag" = "$upstream_tag" ]; } ||
+        { [ -n "$upstream_sha" ] && [ "$nightly_tag" = "$upstream_sha" ]; }; then
+        upstream_changed=false
+      fi
     fi
   fi
 

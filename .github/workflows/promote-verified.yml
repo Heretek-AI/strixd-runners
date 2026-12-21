@@ -1,0 +1,91 @@
+name: Promote to verified
+
+# R6 verified-gate promotion (dispatch only; no workflow_run trigger —
+# the gate report is produced by the strixd benchmark suite (M11) and
+# handed to this workflow as a URL, see docs/NOTES.md R6 for the
+# strixd.verified-gate.v1 schema). Validation is strict: the report
+# must pass, and its sha256/version must EQUAL the current nightly
+# entry — promote exactly what was gated. The updater then copies
+# nightly -> verified exactly (same version/url/sha256) and the bot
+# commit lands on main (GITHUB_TOKEN pushes do not retrigger
+# workflows; [skip ci] is belt-and-braces).
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_id:
+        description: "Runner id to promote (e.g. llama-cpp-rocm-gfx1151, or rocm_base)"
+        type: string
+        required: true
+      gate_report_url:
+        description: "HTTPS URL of the strixd verified-gate report JSON (strixd.verified-gate.v1)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runners-registry-write
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote ${{ inputs.runner_id }} to verified
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Download gate report
+        env:
+          GATE_REPORT_URL: ${{ inputs.gate_report_url }}
+        run: |
+          set -euo pipefail
+          case "$GATE_REPORT_URL" in
+            https://*) ;;
+            *) echo "ERROR: gate_report_url must be an https:// URL" >&2; exit 1 ;;
+          esac
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 \
+            --retry 2 --retry-delay 5 \
+            -o "$RUNNER_TEMP/gate-report.json" "$GATE_REPORT_URL"
+          jq empty "$RUNNER_TEMP/gate-report.json"
+
+      - name: Validate gate report against nightly
+        env:
+          RUNNER_ID: ${{ inputs.runner_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/validate-gate-report.py \
+            --id "$RUNNER_ID" \
+            --report "$RUNNER_TEMP/gate-report.json" \
+            --runners-json runners.json
+
+      - name: Promote nightly to verified
+        env:
+          RUNNER_ID: ${{ inputs.runner_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/update-runners-json.py \
+            --id "$RUNNER_ID" --channel verified
+
+      - name: Commit runners.json to main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_ID: ${{ inputs.runner_id }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- runners.json; then
+            echo "::notice::runners.json unchanged (already verified at this digest); nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add runners.json
+          git commit --signoff -m "chore(runners): promote ${RUNNER_ID} to verified [skip ci]"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main

@@ -1038,3 +1038,211 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   `cargo build --locked`.) Long-line Docker smells in the new
   file were split; the `PATH`/`LD_LIBRARY_PATH` ENV lines remain
   long, matching every sibling Dockerfile.
+
+## R6 — nightly orchestrator, channel convention, and gate schema (2026-12-21)
+
+- Channel shape (prevailing, supersedes the R1-note suggestion to
+  write `sha`/`tag` keys): the sibling `strixd-core` contract
+  (`../strixd/crates/strixd-core/src/lib.rs`, re-verified this
+  session) defines `RunnerRelease` as exactly
+  `{version?, url?, sha256?}` with `validate()` requiring a
+  non-blank whitespace-free `version`, a valid `https://` `url`,
+  and 64 lowercase hex `sha256`. The updater therefore writes ONLY
+  those three keys:
+  - `version` = the upstream latest-release **tag** when the engine
+    has releases, else the upstream **HEAD sha** of the commit that
+    was built (this is why `version` may hold a sha: it is the
+    checker's change-detection key — see below); for `rocm_base`,
+    the resolved ROCm version (`10.4.0a20261221` at verification).
+  - `url` = the GitHub Release asset URL of the `.deb`.
+  - `sha256` = the SHA-256 digest of that `.deb` artifact (the
+    `.rpm` digest is not recorded; both artifacts ship in the same
+    release and Packages/repodata carry their own sums).
+- Checker agreement (minimal fix on this branch): the object branch
+  of `scripts/check-upstream-changes.sh` previously compared a
+  `version`-only entry against the latest **tag** only, so a
+  sha-valued `version` (untagged engines) never matched. It now
+  ALSO accepts `version == upstream HEAD sha`. Proved live (2026-
+  12-21, real checker + real `runners.json` copies, ROCm base pinned
+  current): `{version: <llama.cpp HEAD d106dbe…>}` and
+  `{version: v1.2.0}` both suppress `llama-cpp-rocm-gfx1151` from
+  the matrix; `{version: 1111…}` keeps it. (An earlier fixture run
+  left `.rocm_base` null, which correctly forces every
+  `rocm-gfx1151` runner changed via the ROCm-change rule — kept as
+  evidence of that interaction, not a checker bug.)
+- Matrix mapping: the checker emits
+  `{id, engine, upstream_repo, configuration, recipe_dir,
+  upstream_sha, upstream_tag, rocm_version, rocm_url,
+  rocm_filename}` per changed target (ROCm base:
+  `id`/`engine` = `rocm-nightly-gfx1151`, `configuration` =
+  `rocm-gfx1151`, `upstream_*` null). `nightly-build.yml` feeds
+  that array verbatim into `strategy.matrix.include`; every matrix
+  field reaches `run:` shells via `env:` only (never `${{ }}`
+  interpolation into shell text).
+- Build dispatch (flags verified from each `build.sh --help`, not
+  guessed): ROCm base → `scripts/build-rocm-base.sh --push`
+  (matrix `rocm_version`/`rocm_url` exported as
+  `ROCM_VERSION`/`ROCM_TARBALL_URL`); llama-cpp →
+  `runners/llama-cpp/build.sh --configuration <cfg>`; libosmos →
+  `runners/libosmos/build.sh` (no `--configuration` flag exists);
+  project-maya/gufo → respective `build.sh --configuration <cfg>`;
+  crucible-strix-halo → `runners/crucible-strix-halo/build.sh` (no
+  `--configuration` flag). All engine builds get
+  `--upstream-ref <tag-or-sha> --runner-version <derived> --push`;
+  `rocm-gfx1151` legs additionally get `--rocm-version <matrix
+  rocm_version>`. Push uses each `build.sh`'s own `--push` path
+  (after `docker/login-action` with `secrets.GITHUB_TOKEN`), not a
+  separate build-push action, so image tagging stays owned by the
+  R1–R5 scripts. `project-maya-vulkan`/`gufo-vulkan` are skipped
+  with `::warning::` (R4 verified no upstream Vulkan) instead of
+  failing the nightly; any other build failure fails its matrix
+  leg and blocks `publish` (`needs: build`).
+- Derived package version: `build.sh` sanitization requires a
+  leading digit, so when the upstream tag is not version-like (or
+  absent) the workflow passes `--runner-version 0.0.0+<run_id>`;
+  the registry `version` (tag/sha) is recorded independently by the
+  publish job. This keeps nfpm packaging working for untagged
+  engines without inventing a fake registry version.
+- nfpm install in CI: pinned `2.49.2` tarball downloaded over HTTPS
+  and verified against the upstream `checksums.txt` before use
+  (x86_64 `494554fc…ca1c15`, arm64 `c8fbda66…cefde` — verified by
+  downloading the checksum file and the tarball this session;
+  `sha256sum -c` exit 0 locally too).
+- Action pins (all full 40-hex, re-verified live via
+  `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` this session;
+  none had moved): checkout `3d3c42e5…` (# v7.0.1, already used),
+  docker/login-action `8aa5831f…` (# v4.8.0),
+  mozilla-actions/sccache-action `fd026686…` (# v0.0.11),
+  actions/upload-artifact `ea165f8d…` (# v4),
+  actions/download-artifact `d3f86a10…` (# v4),
+  actions/configure-pages `983d7736…` (# v5),
+  actions/upload-pages-artifact `56afc609…` (# v3),
+  actions/deploy-pages `d6db9016…` (# v4). All are within the
+  `Heretek-AI/.github` org allowlist patterns (verified against
+  `org-actions-allowlist.json` on `main`) or github-owned.
+  `docker/build-push-action` and `docker/setup-buildx-action` are
+  NOT used (build.sh owns the OCI build+push), so no pin is needed.
+  `softprops/action-gh-release` was initially used but zizmor flags
+  it `superfluous-actions` (info severity, still non-zero exit,
+  which fails the lefthook `workflow-audit` gate); the release step
+  therefore uses the runner-preinstalled `gh release create` CLI.
+- Release naming: `nightly-YYYYMMDD-<run_id>` (UTC date + run id),
+  a prerelease holding every built target's `.deb`/`.rpm`. The
+  registry `url` is derived deterministically as
+  `https://github.com/<repo>/releases/download/<tag>/<deb-file>`.
+- Bot commit (no org precedent found — searched
+  `Heretek-AI/.github` and `Heretek-AI/strixd` workflow trees for
+  `runners.json`/`git push`/`[skip ci]`/`contents: write` patterns
+  this session; only `contents: write` scoped jobs exist, no
+  established registry-commit pattern): the publish/promote jobs
+  carry `contents: write` (top level stays `contents: read`),
+  configure `github-actions[bot]`, `git add runners.json` (explicit
+  path only), `git commit --signoff`, and push with the
+  `x-access-token` URL form. Pushes made with `GITHUB_TOKEN` do NOT
+  retrigger workflows (GitHub anti-loop rule), so the `[skip ci]`
+  in the message is belt-and-braces, not the loop guard. Checkouts
+  elsewhere use `persist-credentials: false`; the pushback steps
+  authenticate via the env-injected token in the push URL instead
+  of persisted credentials.
+- `publish-apt-rpm-repo.sh` format decisions: APT layout
+  `apt/dists/nightly/{Release,InRelease,main/binary-<arch>/
+  Packages[.gz]}` + `apt/pool/main/<files>` (copies; Pages serves
+  them directly). The `Release` is unsigned (`InRelease` is its
+  twin): no GPG key exists in CI yet, so apt clients must trust the
+  Pages origin (documented limitation; signing is a follow-up once
+  a key is provisioned). Scanner: `dpkg-scanpackages` when present
+  (CI installs `dpkg-dev`), else a python3-stdlib fallback that
+  opens the `ar` archive and reads `control.tar.*` — exercised
+  locally this session (this host has neither `dpkg-scanpackages`
+  nor `dpkg-deb`; the fallback produced valid `Packages` for two
+  stub `.deb`s). `Release` SHA256 section is always computed with
+  python3 stdlib, paths sorted, fixed header order; `REPO_DATE`
+  env overrides the `Date:` header for reproducible local tests.
+  RPM: `createrepo_c` (or `createrepo`) when present — CI installs
+  `createrepo-c`; without it the script exits 1 loudly with an
+  install hint (verified locally: rc=1, no partial output). A
+  hand-rolled repomd/primary writer was rejected as too deep a
+  format to get silently wrong. The full path was verified locally
+  with a Fedora-46 `createrepo_c` 1.2.6 extracted to scratch
+  (`repodata/repomd.xml` + `primary.xml.zst` for two stub `.rpm`s;
+  ubuntu-24.04's createrepo-c ships gzip primary — either encoding
+  is standard repomd).
+- Verified-gate schema (`strixd.verified-gate.v1`, defined here;
+  consumed by `strixd` M11 "Export verified Gate Report (JSON)"):
+  required fields — `schema` (must equal
+  `"strixd.verified-gate.v1"`), `runner_id` (string; must match the
+  dispatch input AND the nightly entry id), `result`
+  (`"pass"`|`"fail"`; promotion requires `"pass"`), `sha256` (64
+  lowercase hex; must EQUAL the current nightly `sha256` — promote
+  exactly what was gated), `version` (non-blank, no whitespace;
+  must equal nightly `version`). Optional: `url` (https; when
+  present must equal nightly `url`), `hardware` (object, e.g.
+  `{vendor_id, device}`), `evaluated_at` (RFC 3339 string),
+  `metrics` (free-form object). Unknown top-level keys are ignored
+  (forward-compatible). Validation lives in
+  `scripts/validate-gate-report.py` (stdlib only, no network);
+  `promote-verified.yml` is dispatch-only (no `workflow_run`
+  trigger) with inputs `runner_id` + `gate_report_url` (https,
+  downloaded with `--proto '=https' --proto-redir '=https'
+  --max-time 60 --retry 2`).
+- `scripts/update-runners-json.py` (stdlib only, no network):
+  `--id` accepts a runner id or `rocm_base`
+  (`rocm-nightly-gfx1151` alias); `--channel verified` without
+  explicit values copies nightly exactly; explicit verified values
+  must match nightly unless `--force`. Writes are atomic (temp
+  file in the same directory + `os.replace` + fsync), preserve key
+  order and `indent=2` + trailing newline formatting, print the
+  resulting entry JSON, and are idempotent. Stub matrix verified
+  locally (mktemp copy): nightly set (runner + rocm_base), verified
+  copy identical, verified-mismatch/bad-sha/bad-url/bad-version/
+  unknown-id all rc=1, idempotent rerun rc=0, no temp leftovers,
+  `jq empty` + the ci.yml structural check pass after updates.
+  Gate validator stub matrix also verified (pass/fail-result/
+  sha-mismatch/schema-mismatch/id-mismatch).
+- Verification performed (2026-12-21, this branch):
+  - `shellcheck scripts/*.sh` exit 0; `bash -n` on all touched
+    scripts clean; `python3 -m py_compile` clean on both new
+    python scripts.
+  - `actionlint .github/workflows/*.yml` exit 0 (both new
+    workflows, including the reusable-call format it otherwise
+    warns on — the lefthook ignore for that one message was not
+    needed).
+  - `uvx zizmor@1.33.1` on both workflows: `No findings to report`
+    (rc=0) after the `gh release create` switch; 4 suppressed are
+    the repo-baseline advisories.
+  - Updater + gate-validator stub matrices and the publisher stub
+    run above; checker fixtures in the checker bullet above.
+- Not verified (requires main-branch context / secrets; do not read
+  silence here as success): a live nightly run end-to-end (real
+  OCI builds of the multi-GB ROCm base + all engines, GHCR pushes,
+  the dated GitHub Release, the bot commit to `main`, and the
+  Pages deploy); `resolve-runner.yml` routing to a real `stx-halo`
+  host (the probe degrades to `ubuntu-24.04` without
+  `RUNNER_PROBE_TOKEN`); a real `promote-verified.yml` dispatch
+  against a live gate report; GPG-signed APT `Release` (unsigned
+  by design until a key exists); `createrepo-c`/`dpkg-scanpackages`
+  from ubuntu-24.04 apt (locally verified via Fedora createrepo_c +
+  the stdlib fallback scanner instead).
+- Reviewer fixes (before PR): the change matrix is emitted
+  compact (`jq -c .`) — pretty JSON in `$GITHUB_OUTPUT` truncated
+  at the first newline and broke `fromJson` on the cron path;
+  release assets are staged per-target (`packages-<id>.tar.gz`
+  carrying that target's exact `.deb`/`.rpm`, registry URL points
+  at the tarball) so same-basename configurations cannot
+  overwrite each other; the publisher stages per-target
+  subdirectories in both pool and rpm trees and scans from the
+  apt root so `Filename:` resolves correctly (the fallback
+  scanner now emits MD5sum/SHA256 and honors `APT_COMPONENT`);
+  the landing page and script comments now give the
+  `[trusted=yes]` source line apt actually requires for the
+  unsigned repo; the updater re-validates the copied triple on
+  promote and both validators use `\Z`-anchored sha256 matching
+  (a trailing newline no longer sneaks past); `evaluated_at` is
+  parsed as RFC 3339 (seconds optional, offset or `Z`); the two
+  ROCm-base runner-id aliases are interchangeable in gate
+  reports; bot checkouts pin `ref: main` and both registry
+  writers share one concurrency group; release creation is
+  rerun-safe (reuse + `upload --clobber`); the publisher resolves
+  `createrepo_c` before creating any output (no partial tree on
+  the loud-fail path); and the `force_all` matrix is projected to
+  the checker's emitted shape (no nested `channels`).

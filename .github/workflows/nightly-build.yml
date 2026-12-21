@@ -1,0 +1,499 @@
+name: Nightly build
+
+# R6 nightly orchestrator. Runs on cron + manual dispatch:
+#   changes        -> scripts/check-upstream-changes.sh matrix
+#   resolve-runner -> Heretek-AI/.github reusable (stx-halo -> ubuntu-24.04)
+#   build          -> per-target OCI + .deb/.rpm via each engine build.sh,
+#                     GHCR push (--push), per-target job artifacts
+#   publish        -> dated GitHub Release + runners.json nightly update
+#                     (bot commit to main; pushes made with GITHUB_TOKEN
+#                     do not retrigger workflows, so no CI loop — the
+#                     [skip ci] in the message is belt-and-braces only;
+#                     see docs/NOTES.md R6)
+#   pages          -> APT/RPM repo metadata + GitHub Pages deploy
+#
+# Channel convention (runners.json; strixd-core RunnerRelease carries
+# only {version, url, sha256} — see docs/NOTES.md R6):
+#   version = upstream latest-release tag if any, else upstream HEAD sha
+#             (rocm_base: the resolved ROCm version)
+#   url     = GitHub Release asset URL of the .deb
+#   sha256  = SHA-256 digest of that .deb artifact
+# The package version passed to build.sh differs when the upstream ref
+# is not version-like (build.sh requires a leading digit): it falls
+# back to 0.0.0+<run_id>; the registry `version` above is unaffected.
+# vulkan configurations for project-maya/gufo have no upstream Vulkan
+# build (R4 verified) and are skipped with ::warning::, never failed.
+# Any hard build failure fails the matrix leg and blocks publish
+# (needs: build), so a partial release is never published.
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      force_all:
+        description: "Rebuild every target even when unchanged"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runners-registry-write
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: Detect upstream changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.detect.outputs.matrix }}
+      has_changes: ${{ steps.detect.outputs.has_changes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compute change matrix
+        id: detect
+        env:
+          FORCE_ALL: ${{ inputs.force_all }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          matrix="$(./scripts/check-upstream-changes.sh | jq -c .)"
+          if [ "${FORCE_ALL:-false}" = "true" ]; then
+            echo "::notice::force_all requested; emitting the full target matrix."
+            fetched='{}'
+            while IFS= read -r repo; do
+              [ -n "$repo" ] || continue
+              sha="$(gh api "repos/$repo/commits/HEAD" --jq '.sha' 2>/dev/null || true)"
+              tag="$(gh api "repos/$repo/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+              fetched="$(printf '%s' "$fetched" | jq \
+                --arg r "$repo" --arg s "$sha" --arg t "$tag" \
+                '. + {($r): {sha: (if $s == "" then null else $s end),
+                              tag: (if $t == "" then null else $t end)}}')"
+            done < <(jq -r '[.runners[].upstream_repo] | unique | .[]' runners.json)
+            rocm_json="$(./scripts/resolve-rocm-nightly.sh gfx1151 2>/dev/null || printf '{}')"
+            matrix="$(jq -c --argjson fetched "$fetched" --argjson rocm "$rocm_json" '
+              [ {id: "rocm-nightly-gfx1151", engine: "rocm-nightly-gfx1151",
+                 upstream_repo: null, configuration: "rocm-gfx1151",
+                 recipe_dir: "runners/rocm-nightly-gfx1151",
+                 upstream_sha: null, upstream_tag: null,
+                 rocm_version: ($rocm.version // null),
+                 rocm_url: ($rocm.url // null),
+                 rocm_filename: ($rocm.filename // null)} ]
+              + [ .runners[] | {
+                    id: .id, engine: .engine,
+                    upstream_repo: .upstream_repo,
+                    configuration: .configuration,
+                    recipe_dir: .recipe_dir,
+                    upstream_sha: $fetched[.upstream_repo].sha,
+                    upstream_tag: $fetched[.upstream_repo].tag,
+                    rocm_version: ($rocm.version // null),
+                    rocm_url: ($rocm.url // null),
+                    rocm_filename: ($rocm.filename // null) } ]' runners.json)"
+          fi
+          count="$(printf '%s' "$matrix" | jq 'length')"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          if [ "$count" -gt 0 ]; then
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No upstream changes; downstream jobs will be skipped."
+          fi
+
+  resolve-runner:
+    name: Resolve build runner
+    if: needs.changes.outputs.has_changes == 'true'
+    needs: changes
+    uses: Heretek-AI/.github/.github/workflows/resolve-runner.yml@d83e83a385e803588b3d9db161b72e1da8c92830 # main
+    with:
+      preferred_label: stx-halo
+      fallback: ubuntu-24.04
+    secrets:
+      RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN }}
+
+  build:
+    name: Build ${{ matrix.id }}
+    if: needs.changes.outputs.has_changes == 'true'
+    needs: [changes, resolve-runner]
+    runs-on: ${{ fromJson(needs.resolve-runner.outputs.runs_on) }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.changes.outputs.matrix) }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TARGET_ID: ${{ matrix.id }}
+      ENGINE: ${{ matrix.engine }}
+      CONFIGURATION: ${{ matrix.configuration }}
+      RECIPE_DIR: ${{ matrix.recipe_dir }}
+      UPSTREAM_REPO: ${{ matrix.upstream_repo }}
+      UPSTREAM_SHA: ${{ matrix.upstream_sha }}
+      UPSTREAM_TAG: ${{ matrix.upstream_tag }}
+      ROCM_VERSION_MATRIX: ${{ matrix.rocm_version }}
+      ROCM_URL_MATRIX: ${{ matrix.rocm_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Reclaim disk space
+        run: |
+          set -euo pipefail
+          df -h / | tail -n 1 || true
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost /opt/hostedtoolcache || true
+          docker image prune -af || true
+          docker builder prune -af || true
+          df -h / | tail -n 1 || true
+
+      - name: Install nfpm 2.49.2 (SHA-256 verified)
+        env:
+          NFPM_VERSION: "2.49.2"
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64)
+              asset="nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+              sum="494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15"
+              ;;
+            aarch64 | arm64)
+              asset="nfpm_${NFPM_VERSION}_Linux_arm64.tar.gz"
+              sum="c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde"
+              ;;
+            *)
+              echo "ERROR: unsupported architecture: $arch" >&2
+              exit 1
+              ;;
+          esac
+          url="https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/${asset}"
+          tmp="$(mktemp -d)"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 \
+            -o "$tmp/nfpm.tar.gz" "$url"
+          printf '%s  %s\n' "$sum" "$tmp/nfpm.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/nfpm.tar.gz" -C "$tmp" nfpm
+          sudo install -m 0755 "$tmp/nfpm" /usr/local/bin/nfpm
+          nfpm --version
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@fd02668681acd5f960e1372061bee5e3e987195c # v0.0.11
+
+      - name: Dispatch engine build
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "skipped=false" >> "$GITHUB_OUTPUT"
+
+          # Known-unpopulatable entries (R4 verified: no upstream Vulkan
+          # for maya/gufo). Skip loudly, never fail the nightly over them.
+          if { [ "$ENGINE" = "project-maya" ] || [ "$ENGINE" = "gufo" ]; } \
+            && [ "$CONFIGURATION" = "vulkan" ]; then
+            echo "::warning::Skipping ${TARGET_ID}: upstream ${ENGINE} has no Vulkan build (R4); entry stays unpopulated."
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          out_dir="$RUNNER_TEMP/dist"
+          mkdir -p "$out_dir"
+
+          if [ "$ENGINE" = "rocm-nightly-gfx1151" ]; then
+            if [ -n "${ROCM_VERSION_MATRIX:-}" ]; then
+              export ROCM_VERSION="$ROCM_VERSION_MATRIX"
+            fi
+            if [ -n "${ROCM_URL_MATRIX:-}" ]; then
+              export ROCM_TARBALL_URL="$ROCM_URL_MATRIX"
+            fi
+            ./scripts/build-rocm-base.sh --push --output-dir "$out_dir"
+            exit 0
+          fi
+
+          # Engine runners: upstream ref = latest tag if any, else HEAD sha.
+          upstream_ref="${UPSTREAM_TAG:-}"
+          [ -n "$upstream_ref" ] || upstream_ref="${UPSTREAM_SHA:-}"
+          [ -n "$upstream_ref" ] || { echo "ERROR: no upstream ref for ${TARGET_ID}" >&2; exit 1; }
+
+          # Package version for build.sh: the stripped tag when it is
+          # version-like (leading digit, no path separators); otherwise
+          # 0.0.0+<run_id>. The registry version (tag/sha) is recorded
+          # separately by the publish job — see the header of this file.
+          derived_version="${UPSTREAM_TAG:-}"
+          derived_version="${derived_version#v}"
+          case "$derived_version" in
+            '' | *[!0-9A-Za-z.+~_-]* | .* | [!.0-9]*)
+              derived_version="0.0.0+${GITHUB_RUN_ID}"
+              ;;
+          esac
+          case "$derived_version" in
+            [0-9]*) ;;
+            *) derived_version="0.0.0+${GITHUB_RUN_ID}" ;;
+          esac
+
+          build_args=(--upstream-ref "$upstream_ref"
+            --runner-version "$derived_version"
+            --output-dir "$out_dir" --push)
+          if [ "$CONFIGURATION" = "rocm-gfx1151" ] \
+            && [ -n "${ROCM_VERSION_MATRIX:-}" ]; then
+            build_args+=(--rocm-version "$ROCM_VERSION_MATRIX")
+          fi
+
+          case "$ENGINE" in
+            llama-cpp)
+              "$RECIPE_DIR/build.sh" --configuration "$CONFIGURATION" "${build_args[@]}"
+              ;;
+            libosmos | crucible-strix-halo)
+              "$RECIPE_DIR/build.sh" "${build_args[@]}"
+              ;;
+            project-maya | gufo)
+              "$RECIPE_DIR/build.sh" --configuration "$CONFIGURATION" "${build_args[@]}"
+              ;;
+            *)
+              echo "ERROR: unknown engine: $ENGINE" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Report produced packages
+        if: steps.dispatch.outputs.skipped != 'true'
+        env:
+          DIST_DIR: ${{ runner.temp }}/dist
+        run: |
+          set -euo pipefail
+          deb="$(find "$DIST_DIR" -type f -name '*.deb' | sort | head -n 1)"
+          [ -n "$deb" ] || { echo "ERROR: no .deb produced for ${TARGET_ID}" >&2; exit 1; }
+          sha="$(sha256sum "$deb" | awk '{print $1}')"
+          echo "Packaged ${TARGET_ID}: $(basename -- "$deb") sha256=$sha"
+          find "$DIST_DIR" -type f \( -name '*.deb' -o -name '*.rpm' \) | sort
+
+      - name: Upload packages
+        if: steps.dispatch.outputs.skipped != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: packages-${{ matrix.id }}
+          path: |
+            ${{ runner.temp }}/dist/**/*.deb
+            ${{ runner.temp }}/dist/**/*.rpm
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish release and update runners.json
+    if: needs.changes.outputs.has_changes == 'true'
+    needs: [changes, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      has_built: ${{ steps.collect.outputs.has_built }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Download built packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: packages-*
+          path: ${{ runner.temp }}/packages
+
+      - name: Compute release tag
+        id: tag
+        run: |
+          set -euo pipefail
+          tag="nightly-$(date -u '+%Y%m%d')-${GITHUB_RUN_ID}"
+          echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $tag"
+
+      - name: Collect built targets
+        id: collect
+        env:
+          MATRIX_JSON: ${{ needs.changes.outputs.matrix }}
+          PKG_DIR: ${{ runner.temp }}/packages
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/built.json"
+          printf '[]' > "$out"
+          while IFS=$'\t' read -r id engine configuration upstream_tag upstream_sha rocm_version; do
+            [ -n "$id" ] || continue
+            # maya/gufo vulkan legs are skipped in build (R4); no artifact.
+            if { [ "$engine" = "project-maya" ] || [ "$engine" = "gufo" ]; } \
+              && [ "$configuration" = "vulkan" ]; then
+              echo "::warning::Skipping ${id} at publish: no Vulkan build upstream (R4)."
+              continue
+            fi
+            target_dir="$PKG_DIR/packages-$id"
+            deb="$(find "$target_dir" -type f -name '*.deb' 2>/dev/null | sort | head -n 1)"
+            if [ -z "$deb" ]; then
+              echo "ERROR: no .deb artifact for built target ${id} under $target_dir" >&2
+              exit 1
+            fi
+            sha="$(sha256sum "$deb" | awk '{print $1}')"
+            if [ "$id" = "rocm-nightly-gfx1151" ]; then
+              version_val="$rocm_version"
+            else
+              version_val="${upstream_tag:-}"
+              [ -n "$version_val" ] || version_val="${upstream_sha:-}"
+            fi
+            [ -n "$version_val" ] || { echo "ERROR: empty registry version for ${id}" >&2; exit 1; }
+            jq --arg id "$id" --arg version "$version_val" \
+              --arg sha256 "$sha" \
+              '. + [{id: $id, version: $version, sha256: $sha256}]' \
+              "$out" > "$out.tmp" && mv "$out.tmp" "$out"
+            echo "Collected ${id}: $(basename -- "$deb") sha256=$sha version=$version_val"
+          done < <(printf '%s' "$MATRIX_JSON" | jq -r '.[] | [.id, .engine, .configuration, (.upstream_tag // ""), (.upstream_sha // ""), (.rocm_version // "")] | @tsv')
+          count="$(jq 'length' "$out")"
+          if [ "$count" -gt 0 ]; then
+            echo "has_built=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_built=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No built packages available to publish."
+          fi
+
+      - name: Stage release assets
+        if: steps.collect.outputs.has_built == 'true'
+        env:
+          PKG_DIR: ${{ runner.temp }}/packages
+        run: |
+          set -euo pipefail
+          # Per-target subdirectories: distinct configurations of one
+          # Engine share nfpm name/version/arch (identical basenames),
+          # so a flat copy would silently overwrite. The tarball per
+          # target carries the collected digest's exact .deb.
+          mkdir -p release-assets
+          for d in "$PKG_DIR"/packages-*; do
+            [ -d "$d" ] || continue
+            base="$(basename -- "$d")"
+            dest="release-assets/$base"
+            mkdir -p "$dest"
+            find "$d" -type f \( -name '*.deb' -o -name '*.rpm' \) \
+              -exec cp -- {} "$dest/" \;
+            tar -czf "release-assets/${base}.tar.gz" -C "$dest" .
+          done
+          find release-assets -type f | sort
+
+      # Uses the preinstalled `gh` CLI instead of softprops/action-gh-release:
+      # zizmor flags the action as superfluous-actions (info, non-zero exit),
+      # which would fail the lefthook workflow-audit gate. See NOTES R6.
+      - name: Create dated GitHub Release
+        if: steps.collect.outputs.has_built == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          # Rerun-safe: reuse the release when the tag already exists
+          # (rerunning a failed job reuses run id + date).
+          files=()
+          while IFS= read -r -d '' f; do files+=("$f"); done \
+            < <(find release-assets -type f \( -name '*.tar.gz' \) -print0 | sort -z)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::notice::Release $RELEASE_TAG exists; uploading with --clobber."
+            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              --title "Nightly $RELEASE_TAG" \
+              --prerelease --target "$GITHUB_SHA" \
+              "${files[@]}"
+          fi
+
+      - name: Update runners.json nightly channels
+        if: steps.collect.outputs.has_built == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
+          REPO_FULL: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          while IFS=$'\t' read -r id version sha256; do
+            [ -n "$id" ] || continue
+            python3 scripts/update-runners-json.py \
+              --id "$id" --channel nightly \
+              --version "$version" \
+              --url "https://github.com/${REPO_FULL}/releases/download/${RELEASE_TAG}/packages-${id}.tar.gz" \
+              --sha256 "$sha256"
+          done < <(jq -r '.[] | [.id, .version, .sha256] | @tsv' "$RUNNER_TEMP/built.json")
+
+      - name: Commit runners.json to main
+        if: steps.collect.outputs.has_built == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- runners.json; then
+            echo "::notice::runners.json unchanged; nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add runners.json
+          git commit --signoff -m "chore(runners): nightly update ${RELEASE_TAG} [skip ci]"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+
+  pages:
+    name: Publish APT/RPM repository to Pages
+    if: needs.changes.outputs.has_changes == 'true' && needs.publish.outputs.has_built == 'true'
+    needs: [changes, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download built packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: packages-*
+          path: ${{ runner.temp }}/packages
+
+      - name: Install repository tooling
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq createrepo-c dpkg-dev
+
+      - name: Generate APT/RPM metadata
+        env:
+          PKG_DIR: ${{ runner.temp }}/packages
+          OUT_DIR: ${{ runner.temp }}/pages
+        run: |
+          set -euo pipefail
+          ./scripts/publish-apt-rpm-repo.sh --pkg-dir "$PKG_DIR" --out-dir "$OUT_DIR"
+
+      - name: Configure Pages
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: ${{ runner.temp }}/pages
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
