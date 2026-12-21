@@ -66,7 +66,8 @@ RUN set -eu; \
       *[!0-9a-f]*|?????????????????????????????????????????*) echo "ERROR: invalid LLAMA_CPP_COMMIT: $LLAMA_CPP_COMMIT" >&2; exit 1 ;; \
       *) ;; \
     esac; \
-    curl --proto '=https' --proto-redir '=https' --max-time 120 -fsSL -o /tmp/llama.zip "https://github.com/ggml-org/llama.cpp/archive/${LLAMA_CPP_COMMIT}.zip"; \
+    curl --proto '=https' --proto-redir '=https' --max-time 120 -fsSL -o /tmp/llama.zip \
+      "https://github.com/ggml-org/llama.cpp/archive/${LLAMA_CPP_COMMIT}.zip"; \
     unzip -q /tmp/llama.zip -d /tmp; \
     mv "/tmp/llama.cpp-${LLAMA_CPP_COMMIT}" /llama.cpp; \
     rm /tmp/llama.zip; \

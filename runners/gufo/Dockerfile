@@ -74,8 +74,8 @@ RUN set -eu; \
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      libicu-dev libwebp-dev libopus-dev uuid-dev \
-      libavformat-dev libavcodec-dev libavutil-dev libswscale-dev; \
+      libavcodec-dev libavformat-dev libavutil-dev libicu-dev libopus-dev \
+      libswscale-dev libwebp-dev uuid-dev; \
     rm -rf /var/lib/apt/lists/*
 
 RUN set -eu; \
@@ -87,8 +87,10 @@ RUN set -eu; \
       *[!A-Za-z0-9._-]*|*..*) echo "ERROR: invalid RUST_TOOLCHAIN: $RUST_TOOLCHAIN" >&2; exit 1 ;; \
       *) ;; \
     esac; \
-    curl --proto '=https' --proto-redir '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-      | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN"; \
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 120 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh; \
+    printf '%s  %s\n' "ebecdaf415e016c8f33721c5f8fddcd6bfb50e35a571113ff581baa9de4283a1" "/tmp/rustup-init.sh" | sha256sum -c -; \
+    sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN"; \
+    rm -f /tmp/rustup-init.sh; \
     rm -rf "$HOME/.cargo/registry"
 
 # Build gufo from the pinned source. The C++ compiler is hipcc via
@@ -104,7 +106,10 @@ RUN set -eu; \
     export PATH="$HOME/.cargo/bin:$PATH"; \
     if [ -n "$XRT_DIR" ]; then xrt_cmake_args="-DXRT_DIR=$XRT_DIR"; \
     elif [ -n "$XRT_PREFIX" ]; then xrt_cmake_args="-DXRT_DIR=$XRT_PREFIX/share/cmake/XRT"; \
-    else echo "ERROR: XRT_DIR (or XRT_PREFIX) must name a prebuilt XRT CMake config dir; XRT has no distribution package" >&2; exit 1; fi; \
+    else \
+      echo "ERROR: XRT_DIR (or XRT_PREFIX) must name a prebuilt XRT CMake config dir; XRT has no distribution package" >&2; \
+      exit 1; \
+    fi; \
     cmake -S /src/gufo -B /src/gufo/build -G Ninja \
       -DCMAKE_BUILD_TYPE=RelWithDebInfo \
       -DBUILD_TESTING=OFF -DGUFO_BUILD_TOOLS=OFF \
@@ -115,7 +120,7 @@ RUN set -eu; \
       -DCMAKE_SYSTEM_PREFIX_PATH=/opt/strixd/rocm/current \
       -DGUFO_EXTENSIONS_FROM_LOCK=ON \
       -DGUFO_RELEASE_VERSION="$RUNNER_VERSION" \
-      $xrt_cmake_args; \
+      "$xrt_cmake_args"; \
     cmake --build /src/gufo/build --target gufo -j"$(nproc)"; \
     cmake --install /src/gufo/build --prefix /opt/strixd/runners/gufo; \
     test -x /opt/strixd/runners/gufo/bin/gufo || { echo "ERROR: gufo binary missing after install" >&2; exit 1; }; \
@@ -137,7 +142,8 @@ RUN set -eu; \
       *ELF*) ;; \
       *) echo "ERROR: gufo is not an ELF executable" >&2; exit 1 ;; \
     esac; \
-    if ! ldd_out="$(LD_LIBRARY_PATH=/opt/strixd/runners/gufo/lib/gufo:/opt/strixd/rocm/current/lib:/opt/strixd/rocm/current/lib64 ldd /opt/strixd/runners/gufo/bin/gufo 2>&1)"; then \
+    if ! ldd_out="$(LD_LIBRARY_PATH=/opt/strixd/runners/gufo/lib/gufo:/opt/strixd/rocm/current/lib:/opt/strixd/rocm/current/lib64 \
+      ldd /opt/strixd/runners/gufo/bin/gufo 2>&1)"; then \
       case "$ldd_out" in \
         *"not a dynamic executable"*) printf '%s\n' "$ldd_out" ;; \
         *) printf '%s\n' "$ldd_out"; echo "ERROR: ldd failed for gufo" >&2; exit 1 ;; \

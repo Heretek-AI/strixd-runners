@@ -811,3 +811,13 @@ Runner `Dockerfile` clones the same upstream project at
   this Runner, matching upstream `docker/Dockerfile`'s three
   engines); `strixd-recipes` ling/qwen4-maya recipes need those
   later.
+- SonarCloud (`docker:S8482` BLOCKER on the rustup bootstrap):
+  the installer is no longer piped unverified into `sh`; it is
+  downloaded with the standard HTTPS flags and verified against
+  a pinned SHA-256 (`ebecdaf4…4283a1` for `sh.rustup.rs` at
+  verification time, `sha256sum -c` exit 0) before execution.
+  When rustup rotates the script this build fails loudly until
+  the pin is refreshed — intentional. Also fixed the remaining
+  new-code Docker smells (sorted apt lists, quoted
+  `$xrt_cmake_args`, long-line splits); the consecutive-`RUN`
+  smells remain, matching the pre-existing R1 pattern.
