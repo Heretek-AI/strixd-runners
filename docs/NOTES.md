@@ -330,3 +330,8 @@ project at `UPSTREAM_REF` (empty = default branch HEAD).
   The default OCI tag is not truncated to 128 chars: an over-length
   version-plus-configuration tag is rejected by validation on the
   OCI path instead of silently losing its configuration suffix.
+  The merge parser skips blank lines and comments inside dependency
+  lists, applies the `vulkan` ROCm exclusion to the combined
+  base-plus-override lists, and rejects flow-style `overrides:`
+  mappings with a clear error instead of emitting invalid YAML
+  (all verified with template variants).

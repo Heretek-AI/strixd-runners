@@ -519,10 +519,17 @@ def _parse_list(lines, i, item_indent):
     j = i + 1
     pat = re.compile(r"^" + " " * item_indent + r"-\s*(.+?)\s*$")
     while j < len(lines):
+        stripped = lines[j].strip()
+        if not stripped or stripped.startswith("#"):
+            j += 1
+            continue
         mm = pat.match(lines[j])
         if not mm:
             break
-        items.append(mm.group(1).strip().strip("\"'"))
+        val = mm.group(1).strip()
+        if " #" in val:
+            val = val.split(" #", 1)[0].strip()
+        items.append(val.strip("\"'"))
         j += 1
     return items, j
 
@@ -583,9 +590,12 @@ if _ov_rng is not None:
             if re.match(r"^    depends:($|\s)", _lines[_i]):
                 _existing[_packager], _ = _parse_list(_lines, _i, 6)
                 break
-_final = {
-    p: _dedupe(_effective_base + _existing[p] + _required[p]) for p in ("deb", "rpm")
-}
+_final = {}
+for _p in ("deb", "rpm"):
+    _combined = _effective_base + _existing[_p] + _required[_p]
+    if configuration == "vulkan":
+        _combined = [d for d in _combined if d != "strixd-rocm-nightly-gfx1151"]
+    _final[_p] = _dedupe(_combined)
 if _base_rng is None:
     _lines = _lines + _render_list(0, "depends", _effective_base, 2)
 else:
@@ -617,6 +627,23 @@ else:
             _i = _sec_end
         else:
             _i += 1
+    _ov_head_val = re.match(r"^overrides:\s*(.+)$", _lines[_s])
+    if (
+        _ov_head_val
+        and _ov_head_val.group(1).strip()
+        and not _ov_head_val.group(1).strip().startswith("#")
+    ):
+        sys.stderr.write(
+            "ERROR: flow-style overrides mapping in nfpm config is unsupported; use block style\n"
+        )
+        sys.exit(1)
+    for _nm, _rng2 in _sections.items():
+        _hv = re.match(r"^  [A-Za-z0-9_-]+:\s*(.+)$", _lines[_rng2[0]])
+        if _hv and _hv.group(1).strip() and not _hv.group(1).strip().startswith("#"):
+            sys.stderr.write(
+                "ERROR: flow-style overrides." + _nm + " mapping in nfpm config is unsupported; use block style\n"
+            )
+            sys.exit(1)
     _new_block = [_lines[_s]]
     for _name in sorted(_sections, key=lambda n: _sections[n][0]):
         _hs, _he = _sections[_name]
