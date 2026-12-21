@@ -1394,3 +1394,27 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   Never gates on tag ordering.
 - `tests/test_check_publication_gate.py` (12 cases) + updater
   supports-preservation. 55 tests total pass.
+
+## S-43 (prep slice) — catalog signing harness + identity proposal (2026-12-21)
+
+- Per Depth-0 coordination, the S-43 signing identity is a
+  cross-repo contract with strixd S-16 (`Heretek-AI/strixd#41`)
+  and is not yet confirmed; this slice publishes nothing.
+  `docs/SIGNING.md` carries the concrete proposal (keyless
+  cosign 3.1.7 bundles, issuer
+  `https://token.actions.githubusercontent.com`, per-workflow
+  subject allowlist for nightly-build/promote-verified @
+  `refs/heads/main`, rotation via workflow-path binding,
+  revocation via verifier allowlist) for Depth-0 to relay.
+- `scripts/sign-runners-json.sh`: dry-run by default; local-key
+  sign/verify for tests (cosign 3.1.7 needs an explicit
+  empty-tlog `--signing-config` for offline local keys —
+  `--tlog-upload=false` is rejected with the default config;
+  verified end-to-end: sign -> verify OK -> tampered catalog
+  refused); keyless signing refused unless
+  `SIGNED_CATALOG_IDENTITY_CONFIRMED=1`; keyless verify refused
+  without explicit `--identity-regexp` + `--issuer`. No identity
+  is hardcoded. No publication workflow calls it yet.
+- Cosign 3.1.7 pinned in CI by SHA-256 (amd64 `51c91de4…`,
+  arm64 `c84ae4e7…`, computed from downloaded release binaries);
+  `tests/test_sign_runners_json.py` (4 cases). 59 tests total.
