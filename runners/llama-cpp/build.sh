@@ -590,6 +590,8 @@ if _ov_rng is not None:
             continue
         _sec_end = _e
         for _j in range(_head + 1, _e):
+            if _lines[_j].strip().startswith("#"):
+                continue
             if re.match(r"^  \S", _lines[_j]) or re.match(r"^\S", _lines[_j]):
                 _sec_end = _j
                 break
@@ -627,6 +629,8 @@ else:
         if _m:
             _sec_end = _e
             for _j in range(_i + 1, _e):
+                if _lines[_j].strip().startswith("#"):
+                    continue
                 if re.match(r"^  \S", _lines[_j]) or re.match(r"^\S", _lines[_j]):
                     _sec_end = _j
                     break

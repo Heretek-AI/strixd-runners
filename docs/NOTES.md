@@ -346,4 +346,9 @@ project at `UPSTREAM_REF` (empty = default branch HEAD).
   flow-style. Note: a Debian-style constraint in the shared base
   `depends:` list is rejected by `nfpm`'s rpm packager itself
   (`Rpm: malformed relation ... (>= ...)`), so constraints
-  belong in the per-packager `overrides:` lists.
+  belong in the per-packager `overrides:` lists. Both
+  section-boundary scans in the merge skip comment-only lines,
+  so a comment between a packager header and its `depends:`
+  block (e.g. under an anchored `deb: &common` header) no
+  longer truncates the section and drops the declared
+  dependencies; verified for both packagers.
