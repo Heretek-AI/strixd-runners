@@ -22,7 +22,7 @@
 #   RESOLVE_ROCM_SCRIPT  resolver path (default: <repo>/scripts/resolve-rocm-nightly.sh)
 #   BASE_IMAGE           OCI base image override
 #   IMAGE                OCI repository (default: ghcr.io/heretek-ai/strixd-runner-llama-cpp)
-#   IMAGE_TAG            OCI tag (default: sanitized RUNNER_VERSION)
+#   IMAGE_TAG            OCI tag (default: <sanitized-version>-<configuration>)
 #   CONTAINER_ENGINE     docker or podman (default: auto-detect)
 #   NFPM_BIN             nfpm binary (default: nfpm)
 #   NFPM_CONFIG          nfpm template (default: runners/llama-cpp/nfpm.yaml)
@@ -76,9 +76,10 @@ Options:
   --rocm-image <ref>      full ROCm base image (rocm-gfx1151 OCI only)
   --bin-dir <dir>         prebuilt bin dir holding llama-server
                           (--skip-oci packaging path)
-  --output-dir <dir>      Package output directory (default: dist/)
+  --output-dir <dir>      Package output directory (default: dist/);
+                          packages land in <dir>/<configuration>/
   --image <ref>           OCI repository (default: ghcr.io/heretek-ai/strixd-runner-llama-cpp)
-  --tag <tag>             OCI tag (default: sanitized RUNNER_VERSION)
+  --tag <tag>             OCI tag (default: <sanitized-version>-<configuration>)
   --push                  Push the OCI tag to the registry (requires prior login)
   --skip-oci              Skip the OCI build; smoke-check and package the
                           tree from --bin-dir / LLAMA_BIN_DIR instead
@@ -303,7 +304,10 @@ fi
 # --- OCI tag ---
 if [ -z "$IMAGE_TAG" ]; then
   # OCI tags allow only [A-Za-z0-9_][A-Za-z0-9._-]{0,127}; map +/~ to -.
-  IMAGE_TAG="$(printf '%s' "$RUNNER_VERSION" | sed -E 's/[^A-Za-z0-9._-]+/-/g' | cut -c1-128)"
+  # The default tag carries the configuration so rocm-gfx1151 and
+  # vulkan builds of the same version never share a tag.
+  bare_tag="$(printf '%s' "$RUNNER_VERSION" | sed -E 's/[^A-Za-z0-9._-]+/-/g')"
+  IMAGE_TAG="$(printf '%s-%s' "$bare_tag" "$CONFIGURATION" | cut -c1-128)"
 fi
 if [ "$skip_oci" = false ]; then
   [[ "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || die "invalid OCI IMAGE_TAG: $IMAGE_TAG"
@@ -488,9 +492,40 @@ if configuration == "vulkan":
                 continue
         fixed.append(ln)
     text = "\n".join(fixed) + "\n"
-elif "strixd-rocm-nightly-gfx1151" not in text:
+    # Per-packager deps (verified with nfpm 2.49.2: overrides.depends
+    # replaces the base depends list): the Vulkan loader is linked
+    # dynamically (ggml-vulkan links Vulkan::Vulkan) and GGML_OPENMP
+    # defaults ON, so both need explicit runtime package deps.
+    overrides = (
+        "overrides:\n"
+        "  deb:\n"
+        "    depends:\n"
+        "      - libvulkan1\n"
+        "      - libgomp1\n"
+        "  rpm:\n"
+        "    depends:\n"
+        "      - vulkan-loader\n"
+        "      - libgomp\n"
+    )
+elif "strixd-rocm-nightly-gfx1151" in text:
+    # overrides.depends replaces the base list, so the ROCm base dep
+    # is repeated per packager alongside the OpenMP runtime (deb
+    # libgomp1 / rpm libgomp; GGML_OPENMP defaults ON upstream).
+    overrides = (
+        "overrides:\n"
+        "  deb:\n"
+        "    depends:\n"
+        "      - strixd-rocm-nightly-gfx1151\n"
+        "      - libgomp1\n"
+        "  rpm:\n"
+        "    depends:\n"
+        "      - strixd-rocm-nightly-gfx1151\n"
+        "      - libgomp\n"
+    )
+else:
     sys.stderr.write("ERROR: rocm-gfx1151 config must depend on strixd-rocm-nightly-gfx1151\n")
     sys.exit(1)
+text = text.rstrip("\n") + "\n" + overrides
 if "${RUNNER_VERSION" in text or "$RUNNER_VERSION" in text:
     sys.stderr.write("ERROR: unrendered RUNNER_VERSION placeholder in nfpm config\n")
     sys.exit(1)
@@ -505,6 +540,10 @@ PY
 
   pkg_stage="$workdir/packages"
   mkdir -p "$pkg_stage"
+  # Both configurations share the nfpm package name/version, so the
+  # conventional filenames collide; namespace outputs per configuration.
+  dest_dir="$OUTPUT_DIR/$CONFIGURATION"
+  mkdir -p "$dest_dir"
   produced_pkgs=()
   for packager in deb rpm; do
     log "Packaging .${packager} via nfpm ..."
@@ -513,7 +552,7 @@ PY
     "$NFPM_BIN" package -f "$rendered_config" -p "$packager" -t "$pkg_dir/"
     pkg_file="$(find "$pkg_dir" -maxdepth 1 -type f -name "*.${packager}" -print -quit)"
     [ -n "$pkg_file" ] || die "no .${packager} produced by nfpm"
-    dest="$OUTPUT_DIR/$(basename "$pkg_file")"
+    dest="$dest_dir/$(basename "$pkg_file")"
     mv -f "$pkg_file" "$dest"
     produced_pkgs+=("$dest")
   done

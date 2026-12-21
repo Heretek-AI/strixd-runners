@@ -250,13 +250,17 @@ project at `UPSTREAM_REF` (empty = default branch HEAD).
   `-`, and the result must start with a digit and contain no `..`,
   whitespace, `/`, or `\` — anything else is rejected. Verified:
   `--upstream-ref v2.3.4` produced version `2.3.4`, and
-  `--runner-version v9.9+rc1` produced version `9.9+rc1` (OCI tag
-  `9.9-rc1`). OCI tags additionally map `+`/`~` and other invalid
-  characters to `-` (max 128 chars), as in R1.
+  `--runner-version v9.9+rc1` produced version `9.9+rc1` (default
+  OCI tag `9.9-rc1-rocm-gfx1151`; the configuration suffix keeps
+  same-version tags distinct per configuration). OCI tags
+  additionally map `+`/`~` and other invalid characters to `-`
+  (max 128 chars), as in R1.
 - The output package filenames are never constructed from the raw
   version string: `build.sh` finds the file `nfpm` produced with
   `find -maxdepth 1 -name '*.deb'`/`*.rpm` in a per-run directory
-  and moves it into `OUTPUT_DIR`, mirroring R1.
+  and moves it into `OUTPUT_DIR/<configuration>/`, mirroring R1
+  (both configurations share the package name/version, so the
+  per-configuration directory keeps their outputs distinct).
 - Container smoke after an OCI build runs the installed
   `llama-server --version` plus `file` (ELF) and `ldd` (no
   `not found`) checks inside the image; the `--skip-oci` path runs
@@ -303,3 +307,18 @@ project at `UPSTREAM_REF` (empty = default branch HEAD).
   clauses. The remaining `shell:S7688` `[` vs `[[` code smells
   match the pre-existing style of `scripts/build-rocm-base.sh`
   (R1) and do not affect the Security Rating gate.
+- CodeRabbit regressions (fixed before merge): the default OCI
+  tag now suffixes the configuration (`<version>-<configuration>`)
+  so same-version builds never share a tag; packages land in
+  `OUTPUT_DIR/<configuration>/` so the two configurations cannot
+  overwrite each other in a shared output directory; and the
+  rendered `nfpm` config gains per-packager `overrides.depends`
+  (verified with `nfpm` 2.49.2: `overrides.depends` replaces the
+  base `depends` list, so the ROCm base dep is repeated per
+  packager for `rocm-gfx1151`). Upstream evidence: `ggml-vulkan`
+  links `Vulkan::Vulkan` (`ggml/src/ggml-vulkan/CMakeLists.txt:56`),
+  so `vulkan` packages declare `libvulkan1` (deb) / `vulkan-loader`
+  (rpm) instead of an empty `depends: []` base list; and
+  `GGML_OPENMP` defaults ON (`ggml/CMakeLists.txt:250`), so both
+  configurations declare the OpenMP runtime (`libgomp1` deb /
+  `libgomp` rpm).
