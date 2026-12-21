@@ -167,6 +167,21 @@ class ParsersTest(unittest.TestCase):
         with self.assertRaises(watchdog.FetchError):
             watchdog.fetch_bytes("file:///etc/hostname")
 
+    def test_fetch_releases_follows_pagination(self) -> None:
+        import json as _json
+        from unittest import mock
+
+        def fake_fetch(url: str):
+            if url.endswith("page=2"):
+                return _json.dumps([{"tag_name": TAG_OLD}]).encode(), {}
+            return _json.dumps([{"tag_name": TAG_NEW}]).encode(), {
+                "link": '<https://api.github.com/x?page=2>; rel="next"'
+            }
+
+        with mock.patch.object(watchdog, "_fetch", side_effect=fake_fetch):
+            got = watchdog.fetch_releases("https://api.github.com/x?page=1")
+        self.assertEqual([r["tag_name"] for r in got], [TAG_NEW, TAG_OLD])
+
     def test_pointer_tags_extracts_release(self) -> None:
         pointers, unpopulated, shas = watchdog.pointer_tags(manifest_with(TAG_NEW))
         self.assertEqual(shas["llama-cpp-rocm-gfx1151"], "a" * 64)

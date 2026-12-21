@@ -70,10 +70,10 @@ def _fetch(url: str) -> tuple[bytes, dict]:
         request.add_header("Authorization", f"Bearer {token}")
     try:
         with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 - fixed https URLs
-            return response.read(), dict(response.headers.items())
+            return response.read(), {k.lower(): v for k, v in response.headers.items()}
     except urllib.error.HTTPError as exc:
         raise FetchError(url, exc.code) from exc
-    except (urllib.error.URLError, TimeoutError, ValueError, http.client.HTTPException) as exc:
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError, http.client.HTTPException) as exc:
         raise FetchError(url) from exc
 
 
@@ -99,7 +99,7 @@ def fetch_releases(url: str, max_pages: int = 10) -> list:
         if not isinstance(page, list):
             break
         collected.extend(page)
-        next_url = _next_link(headers.get("Link", ""))
+        next_url = _next_link(headers.get("link", ""))
     return collected
 
 

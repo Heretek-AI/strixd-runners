@@ -118,7 +118,8 @@ jobs:
           SIGNED_RESULT: ${{ steps.verify.outputs.result }}
         run: |
           set -uo pipefail
-          numbers="$(gh issue list --state open --search "in:title \"Watchdog: stale runners pointer/catalog\"" --json number --jq '.[].number')"
+          list_failed=false
+          numbers="$(gh issue list --state open --search "in:title \"Watchdog: stale runners pointer/catalog\"" --json number --jq '.[].number' | sort -n)" || list_failed=true
           canonical=""
           for n in $numbers; do
             if [ -z "$canonical" ]; then
@@ -132,6 +133,9 @@ jobs:
             verdict_body="$(cat "$RUNNER_TEMP/verdict.json")"
           fi
           stale=false
+          if [ "$list_failed" = "true" ]; then
+            stale=true
+          fi
           case "$STATE" in
             healthy | awaiting-first-publish) ;;
             *) stale=true ;;
