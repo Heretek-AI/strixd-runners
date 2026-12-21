@@ -1,0 +1,160 @@
+name: Pointer watchdog
+
+# S-45 daily probes: live runners.json nightly pointers vs the
+# latest nightly-* release, and the Pages APT Release/Packages
+# pointer agreement. Exactly one tracking issue is opened/updated
+# on stale and closed on recovery. The probe step always runs
+# (no continue-on-error, no job-level if): a skipped watchdog
+# pages no one (Hal0 lesson). Only an explicit healthy/awaiting
+# verdict closes the issue; unknown/empty state is treated stale.
+
+# Signed-pointer verification (S-43) activates only after the
+# catalog signing identity is confirmed with Depth-0/strixd S-16:
+# set WATCHDOG_SIGNING_IDENTITY_CONFIRMED=1 plus the confirmed
+# identity regexp/issuer below, and the verify step runs when a
+# runners.json.bundle is tracked. Until then it reports plainly.
+
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: runners-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watchdog:
+    name: Probe pointers and sync tracking issue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      ISSUE_TITLE: "Watchdog: stale runners pointer/catalog"
+      # Post-confirmation only (see docs/SIGNING.md). Empty = disabled.
+      WATCHDOG_SIGNING_IDENTITY_CONFIRMED: "0"
+      WATCHDOG_IDENTITY_REGEXP: ""
+      WATCHDOG_SIGNING_ISSUER: "https://token.actions.githubusercontent.com"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run pointer probes
+        id: probes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          python3 scripts/watchdog-pointers.py > "$RUNNER_TEMP/verdict.json" || true
+          state="$(python3 -c 'import json,sys
+          try:
+              print(json.load(open(sys.argv[1]))["state"])
+          except Exception:
+              print("error")' "$RUNNER_TEMP/verdict.json")"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/verdict.json" || true
+
+      - name: Verify signed catalog pointer (post-confirmation only)
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          if [ ! -f runners.json.bundle ]; then
+            echo "::notice::No runners.json.bundle tracked; signed-pointer verify inactive (S-43 identity confirmation pending)."
+            echo "result=inactive" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${WATCHDOG_SIGNING_IDENTITY_CONFIRMED:-0}" != "1" ]; then
+            echo "::warning::runners.json.bundle present but signing identity not confirmed; verify skipped."
+            echo "result=inactive" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Pinned cosign 3.1.7 (same sums as ci.yml).
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64)
+              asset="cosign-linux-amd64"
+              sum="51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe"
+              ;;
+            aarch64 | arm64)
+              asset="cosign-linux-arm64"
+              sum="c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977"
+              ;;
+            *)
+              echo "::error::unsupported architecture for cosign: $arch"
+              echo "result=failed" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
+          tmp="$(mktemp -d)"
+          if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 \
+            -o "$tmp/cosign" \
+            "https://github.com/sigstore/cosign/releases/download/v3.1.7/${asset}" \
+            || ! printf '%s  %s\n' "$sum" "$tmp/cosign" | sha256sum -c - \
+            || ! sudo install -m 0755 "$tmp/cosign" /usr/local/bin/cosign; then
+            echo "::error::pinned cosign install failed"
+            echo "result=failed" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if bash scripts/sign-runners-json.sh --verify \
+            --identity-regexp "$WATCHDOG_IDENTITY_REGEXP" \
+            --issuer "$WATCHDOG_SIGNING_ISSUER"; then
+            echo "result=verified" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::signed catalog verification failed"
+            echo "result=failed" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sync tracking issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ steps.probes.outputs.state }}
+          SIGNED_RESULT: ${{ steps.verify.outputs.result }}
+        run: |
+          set -uo pipefail
+          numbers="$(gh issue list --state open --search "in:title \"Watchdog: stale runners pointer/catalog\"" --json number --jq '.[].number')"
+          canonical=""
+          for n in $numbers; do
+            if [ -z "$canonical" ]; then
+              canonical="$n"
+            else
+              gh issue close "$n" --comment "Duplicate watchdog issue; canonical tracking issue is #$canonical." || true
+            fi
+          done
+          verdict_body="(verdict.json unavailable)"
+          if [ -f "$RUNNER_TEMP/verdict.json" ]; then
+            verdict_body="$(cat "$RUNNER_TEMP/verdict.json")"
+          fi
+          stale=false
+          case "$STATE" in
+            healthy | awaiting-first-publish) ;;
+            *) stale=true ;;
+          esac
+          if [ "${SIGNED_RESULT:-}" = "failed" ]; then
+            stale=true
+          fi
+          if [ "$stale" = "true" ]; then
+            if [ -n "$canonical" ]; then
+              gh issue comment "$canonical" --body "Watchdog stale (state=$STATE signed=$SIGNED_RESULT):
+          \`\`\`json
+          $verdict_body
+          \`\`\`" || true
+            else
+              gh issue create --title "$ISSUE_TITLE" --body "Pointer/catalog watchdog verdict (state=$STATE signed=$SIGNED_RESULT):
+          \`\`\`json
+          $verdict_body
+          \`\`\`" || true
+            fi
+            echo "::error::Watchdog stale; tracking issue synced."
+            exit 1
+          fi
+          if [ -n "$canonical" ]; then
+            gh issue close "$canonical" --comment "Watchdog recovered: pointers/catalog healthy again."
+          fi
+          echo "Watchdog verdict $STATE; no tracking issue needed."
