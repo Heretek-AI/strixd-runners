@@ -37,7 +37,6 @@ from pathlib import Path
 
 EXPECTED_SCHEMA = "strixd.runners.v1"
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
-CASE_RE = re.compile(r'case\s+"?\$CONFIGURATION"?\s+in\s*$')
 REQUIRED_STRING_FIELDS = (
     "id",
     "engine",
@@ -62,8 +61,16 @@ def _resolve_inside(root: Path, raw: str) -> Path | None:
     return resolved if resolved.is_relative_to(base) else None
 
 
-def _accepted_from_pattern(line: str) -> set[str]:
-    pattern = line.split(")", 1)[0]
+def _accepted_from_arm(arm: str) -> set[str]:
+    """Accepted patterns of one case arm; empty unless its body is empty.
+
+    The arm is ``pattern) body ;;`` (the ``;;`` is already stripped by
+    the caller). Only a whitespace-only body counts as accepting, so
+    a rejection arm such as ``vulkan) (exit 1) ;;`` never contributes.
+    """
+    pattern, sep, body = arm.partition(")")
+    if not sep or body.strip():
+        return set()
     accepted: set[str] = set()
     for alt in pattern.split("|"):
         alt = alt.strip().strip("'\"")
@@ -73,23 +80,23 @@ def _accepted_from_pattern(line: str) -> set[str]:
 
 
 def accepted_configurations(build_sh_text: str) -> set[str] | None:
-    """Parse accepting ``;;`` branches of the CONFIGURATION case.
+    """Parse accepting empty arms of the CONFIGURATION case block.
 
-    Returns ``None`` when no ``case "$CONFIGURATION"`` block exists.
+    Arms are split on ``;;`` across line boundaries, so ``);;`` and
+    a ``;;`` on the following line both count. Returns ``None`` when
+    no ``case "$CONFIGURATION"`` block exists.
     """
+    match = re.search(
+        r'case\s+"?\$CONFIGURATION"?\s+in\b(?P<body>.*?)\besac\b',
+        build_sh_text,
+        re.DOTALL,
+    )
+    if match is None:
+        return None
     accepted: set[str] = set()
-    in_case = False
-    for raw in build_sh_text.splitlines():
-        line = raw.strip()
-        if not in_case:
-            in_case = bool(CASE_RE.match(line))
-            continue
-        if line == "esac":
-            break
-        if line.startswith("*)") or ") ;;" not in line:
-            continue
-        accepted.update(_accepted_from_pattern(line))
-    return accepted if in_case else None
+    for arm in match.group("body").split(";;"):
+        accepted.update(_accepted_from_arm(arm))
+    return accepted
 
 
 def _check_rocm_base(manifest: dict, root: Path) -> list[str]:

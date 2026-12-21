@@ -318,7 +318,7 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/built.json"
           printf '[]' > "$out"
-          while IFS=$'\t' read -r id upstream_tag upstream_sha rocm_version; do
+          while IFS=$'\037' read -r id upstream_tag upstream_sha rocm_version; do
             [ -n "$id" ] || continue
             target_dir="$PKG_DIR/packages-$id"
             deb="$(find "$target_dir" -type f -name '*.deb' 2>/dev/null | sort | head -n 1)"
@@ -339,7 +339,7 @@ jobs:
               '. + [{id: $id, version: $version, sha256: $sha256}]' \
               "$out" > "$out.tmp" && mv "$out.tmp" "$out"
             echo "Collected ${id}: $(basename -- "$deb") sha256=$sha version=$version_val"
-          done < <(printf '%s' "$MATRIX_JSON" | jq -r '.[] | [.id, (.upstream_tag // ""), (.upstream_sha // ""), (.rocm_version // "")] | @tsv')
+          done < <(printf '%s' "$MATRIX_JSON" | jq -r '.[] | [.id, (.upstream_tag // ""), (.upstream_sha // ""), (.rocm_version // "")] | join("\u001f")')
           count="$(jq 'length' "$out")"
           if [ "$count" -gt 0 ]; then
             echo "has_built=true" >> "$GITHUB_OUTPUT"
