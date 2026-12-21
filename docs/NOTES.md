@@ -290,6 +290,22 @@ project at `UPSTREAM_REF` (empty = default branch HEAD).
   compile) was not run; only the stub packaging path, the
   container-smoke command shape, and `--help` were exercised
   locally. A real OCI build remains for later CI verification.
+- Deepened merge-logic audit (R3, stub matrix over both packagers):
+  the renderer now strips leading anchor/tag tokens before flow-list
+  detection (`depends: &based [...]`), splits flow items on
+  top-level commas respecting quotes/brackets (quoted constraints
+  with commas survive intact), accepts block items at any deeper
+  indent and preserves the original list range on reconstruction,
+  recognizes packager sections case-insensitively at their actual
+  indent (inferred from the first child; `Deb:` normalized to
+  `deb:`), rejects duplicate packager sections loudly instead of
+  collapsing them, tolerates `depends :` (space before colon),
+  checks the ROCm dependency against the final per-packager lists
+  (a dep only in `overrides:` satisfies the gate), and verifies
+  the rendered `version:` field value directly instead of a
+  whole-text substring check. The identical pre-fix logic in
+  `runners/llama-cpp/build.sh` (R2) is tracked separately; the
+  R3 copy carries the fixes.
 - Reviewer regressions (fixed before PR): the `nfpm` renderer's
   no-trailing-slash substitution referenced an undefined variable;
   verified fixed by packaging from a template variant with

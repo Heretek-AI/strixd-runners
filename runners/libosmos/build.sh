@@ -502,36 +502,95 @@ if n1 + n2 == 0:
 # existing overrides mapping is merged in place (unrelated packager
 # settings preserved, no duplicate top-level keys); one is created
 # only when absent.
+def _strip_props(raw):
+    # Drop leading YAML anchor/tag property tokens (&anchor, !tag).
+    toks = raw.strip().split()
+    k = 0
+    while k < len(toks) and (toks[k].startswith("&") or toks[k].startswith("!")):
+        k += 1
+    return " ".join(toks[k:])
+
+
+def _indent_of(line):
+    return len(line) - len(line.lstrip(" "))
+
+
 def _top_key_range(lines, name):
     start = None
     for i, ln in enumerate(lines):
-        if re.match(r"^" + re.escape(name) + r":($|\s)", ln):
+        if re.match(r"^" + re.escape(name) + r"\s*:($|\s)", ln):
             start = i
             break
     if start is None:
         return None
     end = len(lines)
     for j in range(start + 1, len(lines)):
-        if re.match(r"^[A-Za-z0-9_-]+:($|\s)", lines[j]):
+        if re.match(r"^[A-Za-z0-9_-]+\s*:($|\s)", lines[j]):
             end = j
             break
     return start, end
 
 
+def _split_flow_items(inner):
+    # Split a flow sequence on top-level commas, respecting quotes
+    # and bracket depth so quoted constraints with commas survive.
+    items, cur, depth, quote = [], [], 0, None
+    k = 0
+    while k < len(inner):
+        ch = inner[k]
+        if quote:
+            cur.append(ch)
+            if ch == quote:
+                if quote == "'" and k + 1 < len(inner) and inner[k + 1] == "'":
+                    cur.append(inner[k + 1])
+                    k += 1
+                else:
+                    quote = None
+            elif ch == "\\" and quote == '"' and k + 1 < len(inner):
+                cur.append(inner[k + 1])
+                k += 1
+        elif ch in "\"'":
+            quote = ch
+            cur.append(ch)
+        elif ch in "[(":
+            depth += 1
+            cur.append(ch)
+        elif ch in "])":
+            depth -= 1
+            cur.append(ch)
+        elif ch == "," and depth == 0:
+            items.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        k += 1
+    items.append("".join(cur))
+    out = []
+    for x in items:
+        x = x.strip()
+        if not x:
+            continue
+        if len(x) >= 2 and x[0] in "\"'" and x[-1] == x[0]:
+            body = x[1:-1]
+            if x[0] == '"':
+                body = body.replace('\\"', '"').replace("\\\\", "\\")
+            else:
+                body = body.replace("''", "'")
+            out.append(body)
+        else:
+            out.append(x)
+    return out
+
+
 def _parse_list(lines, i, item_indent):
-    m = re.match(r"^\s*[A-Za-z0-9_-]+:\s*(.*)$", lines[i])
-    inline = m.group(1).strip() if m else ""
+    m = re.match(r"^\s*[A-Za-z0-9_-]+\s*:\s*(.*)$", lines[i])
+    inline = _strip_props(m.group(1)) if m else ""
     if inline.startswith("[") and inline.endswith("]"):
         inner = inline[1:-1].strip()
-        items = (
-            [x.strip().strip("\"'") for x in inner.split(",") if x.strip()]
-            if inner
-            else []
-        )
-        return items, i + 1
+        return (_split_flow_items(inner) if inner else []), i + 1
     items = []
     j = i + 1
-    pat = re.compile(r"^" + " " * item_indent + r"-\s*(.+?)\s*$")
+    pat = re.compile(r"^ *- +(.+?)\s*$")
     while j < len(lines):
         stripped = lines[j].strip()
         if not stripped or stripped.startswith("#"):
@@ -539,6 +598,9 @@ def _parse_list(lines, i, item_indent):
             continue
         mm = pat.match(lines[j])
         if not mm:
+            # Block list ends at the first non-item content line;
+            # j stays on that line (sibling key, dedent, ...) so the
+            # caller reconstructs the exact original range.
             break
         val = mm.group(1).strip()
         if " #" in val:
@@ -580,39 +642,62 @@ def _is_rocm_dep(dep):
 
 
 _effective_base = list(_base_deps)
-if not any(_is_rocm_dep(d) for d in _effective_base):
-    sys.stderr.write(
-        "ERROR: rocm-gfx1151 config must depend on strixd-rocm-nightly-gfx1151\n"
-    )
-    sys.exit(1)
 _required = {"deb": [], "rpm": []}
 _existing = {"deb": [], "rpm": []}
 _ov_rng = _top_key_range(_lines, "overrides")
+_ov_indent = None
 if _ov_rng is not None:
     _s, _e = _ov_rng
+    # Packager keys sit one level under overrides:; the level width
+    # varies (2 or 4 spaces in practice), so infer it from the first
+    # non-comment child instead of assuming a fixed indent.
+    _ov_indent = _indent_of(_lines[_s]) + 2
+    for _i in range(_s + 1, _e):
+        _stripped = _lines[_i].strip()
+        if not _stripped or _stripped.startswith("#"):
+            continue
+        _ov_indent = _indent_of(_lines[_i])
+        break
     for _packager in ("deb", "rpm"):
         _head = None
         for _i in range(_s + 1, _e):
-            if re.match(r"^  " + _packager + r":($|\s)", _lines[_i]):
+            _stripped = _lines[_i].strip()
+            if not _stripped or _stripped.startswith("#"):
+                continue
+            if _indent_of(_lines[_i]) > _ov_indent:
+                continue
+            _hm = re.match(r"^([A-Za-z0-9_-]+)\s*:($|\s)", _stripped)
+            if _hm and _hm.group(1).lower() == _packager:
                 _head = _i
                 break
         if _head is None:
             continue
         _sec_end = _e
         for _j in range(_head + 1, _e):
-            if _lines[_j].strip().startswith("#"):
+            _stripped = _lines[_j].strip()
+            if not _stripped or _stripped.startswith("#"):
                 continue
-            if re.match(r"^  \S", _lines[_j]) or re.match(r"^\S", _lines[_j]):
+            if _indent_of(_lines[_j]) <= _ov_indent:
                 _sec_end = _j
                 break
         for _i in range(_head + 1, _sec_end):
-            if re.match(r"^    depends:($|\s)", _lines[_i]):
-                _existing[_packager], _ = _parse_list(_lines, _i, 6)
+            _stripped = _lines[_i].strip()
+            if not _stripped or _stripped.startswith("#"):
+                continue
+            if re.match(r"^depends\s*:($|\s)", _stripped):
+                _existing[_packager], _ = _parse_list(_lines, _i, 0)
                 break
 _final = {}
 for _p in ("deb", "rpm"):
     _combined = _effective_base + _existing[_p] + _required[_p]
     _final[_p] = _dedupe(_combined)
+if not any(_is_rocm_dep(d) for d in _final["deb"]) and not any(
+    _is_rocm_dep(d) for d in _final["rpm"]
+):
+    sys.stderr.write(
+        "ERROR: rocm-gfx1151 config must depend on strixd-rocm-nightly-gfx1151\n"
+    )
+    sys.exit(1)
 if _base_rng is None:
     _lines = _lines + _render_list(0, "depends", _effective_base, 2)
 else:
@@ -633,19 +718,33 @@ else:
     _sections = {}
     _i = _s + 1
     while _i < _e:
-        _m = re.match(r"^  ([A-Za-z0-9_-]+):($|\s)", _lines[_i])
-        if _m:
-            _sec_end = _e
-            for _j in range(_i + 1, _e):
-                if _lines[_j].strip().startswith("#"):
-                    continue
-                if re.match(r"^  \S", _lines[_j]) or re.match(r"^\S", _lines[_j]):
-                    _sec_end = _j
-                    break
-            _sections[_m.group(1)] = (_i, _sec_end)
-            _i = _sec_end
-        else:
+        _stripped = _lines[_i].strip()
+        if not _stripped or _stripped.startswith("#"):
             _i += 1
+            continue
+        if _indent_of(_lines[_i]) <= _ov_indent:
+            _m = re.match(r"^([A-Za-z0-9_-]+)\s*:($|\s)", _stripped)
+            if _m:
+                _sec_end = _e
+                for _j in range(_i + 1, _e):
+                    _s2 = _lines[_j].strip()
+                    if not _s2 or _s2.startswith("#"):
+                        continue
+                    if _indent_of(_lines[_j]) <= _ov_indent:
+                        _sec_end = _j
+                        break
+                _nm = _m.group(1)
+                if _nm.lower() in ("deb", "rpm"):
+                    _nm = _nm.lower()
+                if _nm in _sections:
+                    sys.stderr.write(
+                        "ERROR: duplicate overrides section '" + _nm + "' in nfpm config\n"
+                    )
+                    sys.exit(1)
+                _sections[_nm] = (_i, _sec_end)
+                _i = _sec_end
+                continue
+        _i += 1
     def _flow_header_value(raw):
         # Strip leading YAML anchor/tag properties (&anchor, !tag,
         # !!str) and comments; only a remaining { or [ value is an
@@ -659,14 +758,14 @@ else:
             return ""
         return rest
 
-    _ov_head_val = re.match(r"^overrides:\s*(.*)$", _lines[_s])
+    _ov_head_val = re.match(r"^overrides\s*:\s*(.*)$", _lines[_s])
     if _ov_head_val and _flow_header_value(_ov_head_val.group(1))[:1] in ("{", "["):
         sys.stderr.write(
             "ERROR: flow-style overrides mapping in nfpm config is unsupported; use block style\n"
         )
         sys.exit(1)
     for _nm, _rng2 in _sections.items():
-        _hv = re.match(r"^  [A-Za-z0-9_-]+:\s*(.*)$", _lines[_rng2[0]])
+        _hv = re.match(r"^[A-Za-z0-9_-]+\s*:\s*(.*)$", _lines[_rng2[0]].strip())
         if _hv and _flow_header_value(_hv.group(1))[:1] in ("{", "["):
             sys.stderr.write(
                 "ERROR: flow-style overrides." + _nm + " mapping in nfpm config is unsupported; use block style\n"
@@ -678,19 +777,30 @@ else:
         _sec = _lines[_hs:_he]
         if _name in _final:
             _dep_rel = None
+            _key_indent = _ov_indent + 2
             for _k in range(1, len(_sec)):
-                if re.match(r"^    depends:($|\s)", _sec[_k]):
+                _s2 = _sec[_k].strip()
+                if not _s2 or _s2.startswith("#"):
+                    continue
+                if re.match(r"^depends\s*:($|\s)", _s2):
                     _dep_rel = _k
+                    _key_indent = _indent_of(_sec[_k])
                     break
             if _dep_rel is None:
                 _sec = (
-                    [_sec[0]] + _render_list(4, "depends", _final[_name], 6) + _sec[1:]
+                    [_sec[0]]
+                    + _render_list(
+                        _key_indent, "depends", _final[_name], _key_indent + 2
+                    )
+                    + _sec[1:]
                 )
             else:
-                _, _vend = _parse_list(_lines, _hs + _dep_rel, 6)
+                _, _vend = _parse_list(_lines, _hs + _dep_rel, 0)
                 _sec = (
                     _sec[:_dep_rel]
-                    + _render_list(4, "depends", _final[_name], 6)
+                    + _render_list(
+                        _key_indent, "depends", _final[_name], _key_indent + 2
+                    )
                     + _sec[_vend - _hs :]
                 )
         _new_block += _sec
@@ -706,7 +816,10 @@ if "${RUNNER_VERSION" in text or "$RUNNER_VERSION" in text:
 if "./build/libosmos/bin" in text:
     sys.stderr.write("ERROR: unrendered staging path placeholder in nfpm config\n")
     sys.exit(1)
-if version not in text:
+_version_field = re.search(
+    r"(?m)^version\s*:\s*\"?([^\s\"]+)\"?", text
+)
+if not _version_field or _version_field.group(1) != version:
     sys.stderr.write("ERROR: Runner version missing from rendered nfpm config\n")
     sys.exit(1)
 pathlib.Path(out_path).write_text(text)
