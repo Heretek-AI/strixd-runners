@@ -21,7 +21,7 @@ html = sys.stdin.read()
 
 match = re.search(r"const\s+files\s*=\s*(\[.*?\]);", html, re.S)
 if not match:
-    sys.stderr.write("ERROR: could not locate `const files = [...]` in AMD tarball index\n")
+    sys.stderr.write("ERROR: could not locate const files = [...] in AMD tarball index\n")
     sys.exit(1)
 
 files = json.loads(match.group(1))
