@@ -73,7 +73,8 @@ def _accepted_from_arm(arm: str) -> set[str]:
         line for line in arm.splitlines() if not line.strip().startswith("#")
     )
     pattern, sep, body = arm.partition(")")
-    if not sep or body.strip():
+    # An arm accepts when its body is empty or a lone ":" no-op.
+    if not sep or body.strip() not in ("", ":"):
         return set()
     # Bash allows an optional leading "(" before the pattern list.
     pattern = pattern.strip()
@@ -82,6 +83,8 @@ def _accepted_from_arm(arm: str) -> set[str]:
     accepted: set[str] = set()
     for alt in pattern.split("|"):
         alt = alt.strip().strip("'\"")
+        # Decode Bash backslash-escaped literals (e.g. rocm\-gfx1151).
+        alt = re.sub(r"\\(.)", r"\1", alt)
         # Bracket/glob patterns are not literal configuration names;
         # fail closed by not treating them as accepting this value.
         if alt and "*" not in alt and "?" not in alt and "[" not in alt and "]" not in alt:
@@ -97,7 +100,7 @@ def accepted_configurations(build_sh_text: str) -> set[str] | None:
     no ``case "$CONFIGURATION"`` block exists.
     """
     match = re.search(
-        r'^[ \t]*case\s+"?\$CONFIGURATION"?\s+in\b(?P<body>.*?)\besac\b',
+        r'^[ \t]*case\s+"?\$CONFIGURATION"?\s+in\b(?P<body>.*?)^[ \t]*esac\b',
         build_sh_text,
         re.DOTALL | re.MULTILINE,
     )
