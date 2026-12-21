@@ -82,9 +82,13 @@ def _accepted_from_arm(arm: str) -> set[str]:
         pattern = pattern[1:]
     accepted: set[str] = set()
     for alt in pattern.split("|"):
-        alt = alt.strip().strip("'\"")
-        # Decode Bash backslash-escaped literals (e.g. rocm\-gfx1151).
-        alt = re.sub(r"\\(.)", r"\1", alt)
+        alt = alt.strip()
+        quoted = len(alt) >= 2 and alt[0] in "'\"" and alt[-1] == alt[0]
+        alt = alt.strip("'\"")
+        # Decode Bash backslash-escaped literals (e.g. rocm\-gfx1151)
+        # only when unquoted; inside quotes the backslash is literal.
+        if not quoted:
+            alt = re.sub(r"\\(.)", r"\1", alt)
         # Bracket/glob patterns are not literal configuration names;
         # fail closed by not treating them as accepting this value.
         if alt and "*" not in alt and "?" not in alt and "[" not in alt and "]" not in alt:
@@ -100,7 +104,7 @@ def accepted_configurations(build_sh_text: str) -> set[str] | None:
     no ``case "$CONFIGURATION"`` block exists.
     """
     match = re.search(
-        r'^[ \t]*case\s+"?\$CONFIGURATION"?\s+in\b(?P<body>.*?)^[ \t]*esac\b',
+        r'^[ \t]*case\s+"?\$CONFIGURATION"?\s+in\b(?P<body>.*?)(?:^[ \t]*esac\b|;;[ \t]*esac\b)',
         build_sh_text,
         re.DOTALL | re.MULTILINE,
     )
