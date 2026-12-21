@@ -43,5 +43,40 @@ jobs:
             test -f "$dir/nfpm.yaml"
           done < <(jq -r '.runners[].recipe_dir' runners.json | sort -u)
 
-      - name: ShellCheck scripts
-        run: shellcheck scripts/*.sh
+      - name: Python validator tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
+
+      - name: ShellCheck scripts and Runner build scripts
+        run: shellcheck scripts/*.sh runners/*/build.sh
+
+      - name: Install actionlint 1.7.12 (SHA-256 verified)
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64)
+              asset="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+              sum="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+              ;;
+            aarch64 | arm64)
+              asset="actionlint_${ACTIONLINT_VERSION}_linux_arm64.tar.gz"
+              sum="325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"
+              ;;
+            *)
+              echo "ERROR: unsupported architecture: $arch" >&2
+              exit 1
+              ;;
+          esac
+          url="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${asset}"
+          tmp="$(mktemp -d)"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 \
+            -o "$tmp/actionlint.tar.gz" "$url"
+          printf '%s  %s\n' "$sum" "$tmp/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/actionlint.tar.gz" -C "$tmp" actionlint
+          sudo install -m 0755 "$tmp/actionlint" /usr/local/bin/actionlint
+          actionlint --version
+
+      - name: Lint workflows with actionlint
+        run: actionlint .github/workflows/*.yml
