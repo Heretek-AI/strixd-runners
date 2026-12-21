@@ -61,39 +61,138 @@ def _resolve_inside(root: Path, raw: str) -> Path | None:
     return resolved if resolved.is_relative_to(base) else None
 
 
-def _accepted_from_arm(arm: str) -> set[str]:
-    """Accepted patterns of one case arm; empty unless its body is empty.
+def _split_pattern_body(arm: str) -> tuple[str, str] | None:
+    """Split ``pattern) body`` at the first unquoted, unescaped ``)``."""
+    quote: str | None = None
+    escaped = False
+    for index, ch in enumerate(arm):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and quote != "'":
+            escaped = True
+            continue
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch == ")":
+            return arm[:index], arm[index + 1 :]
+    return None
 
-    The arm is ``pattern) body ;;`` (the ``;;`` is already stripped by
-    the caller). Only a whitespace-only body counts as accepting, so
-    a rejection arm such as ``vulkan) (exit 1) ;;`` never contributes.
+
+def _decode_shell_word(word: str) -> tuple[str, bool]:
+    """Decode one Bash pattern word to its literal match string.
+
+    Returns ``(literal, has_unquoted_glob)``. Single quotes are fully
+    literal; double quotes keep a backslash literal except before
+    ``$ ` " \\`` and newline (Bash rules); unquoted backslashes
+    escape the next character. Unquoted glob characters flag the
+    word as non-literal so the caller fails closed.
     """
-    # Comments between arms belong to no pattern; drop comment lines.
-    arm = "\n".join(
-        line for line in arm.splitlines() if not line.strip().startswith("#")
-    )
-    pattern, sep, body = arm.partition(")")
-    # An arm accepts when its body is empty or a lone ":" no-op.
-    if not sep or body.strip() not in ("", ":"):
-        return set()
-    # Bash allows an optional leading "(" before the pattern list.
+    out: list[str] = []
+    glob = False
+    quote: str | None = None
+    escaped = False
+    for ch in word:
+        if escaped:
+            if quote == '"' and ch not in '$`"\\\n':
+                out.append("\\")
+            out.append(ch)
+            escaped = False
+            continue
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            else:
+                out.append(ch)
+            continue
+        if ch == "\\" and quote != "'":
+            escaped = True
+            continue
+        if quote == '"':
+            if ch == '"':
+                quote = None
+            else:
+                out.append(ch)
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch in "*?[]":
+            glob = True
+            out.append(ch)
+        else:
+            out.append(ch)
+    if escaped:
+        out.append("\\")
+    return "".join(out), glob
+
+
+def _pattern_alternatives(pattern: str) -> set[str]:
+    """Literal alternatives of a case pattern list.
+
+    Splits on ``|`` outside quotes, decodes Bash quoting per word,
+    and drops non-literal (glob) alternatives — fail closed.
+    """
     pattern = pattern.strip()
     if pattern.startswith("("):
         pattern = pattern[1:]
     accepted: set[str] = set()
-    for alt in pattern.split("|"):
-        alt = alt.strip()
-        quoted = len(alt) >= 2 and alt[0] in "'\"" and alt[-1] == alt[0]
-        alt = alt.strip("'\"")
-        # Decode Bash backslash-escaped literals (e.g. rocm\-gfx1151)
-        # only when unquoted; inside quotes the backslash is literal.
-        if not quoted:
-            alt = re.sub(r"\\(.)", r"\1", alt)
-        # Bracket/glob patterns are not literal configuration names;
-        # fail closed by not treating them as accepting this value.
-        if alt and "*" not in alt and "?" not in alt and "[" not in alt and "]" not in alt:
-            accepted.add(alt)
+    quote: str | None = None
+    escaped = False
+    # Split on unquoted | by scanning with quote state.
+    parts: list[str] = []
+    buf: list[str] = []
+    for ch in pattern:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and quote != "'":
+            buf.append(ch)
+            escaped = True
+            continue
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "'\"":
+            buf.append(ch)
+            quote = ch
+        elif ch == "|":
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    for word in parts:
+        literal, glob = _decode_shell_word(word.strip())
+        if literal and not glob:
+            accepted.add(literal)
     return accepted
+
+
+def _accepted_from_arm(arm: str) -> set[str]:
+    """Accepted patterns of one case arm; empty unless its body accepts.
+
+    The arm is ``pattern) body ;;`` (the ``;;`` is already stripped by
+    the caller). Only an empty body or a lone ``:`` no-op counts as
+    accepting, so a rejection arm such as ``vulkan) (exit 1) ;;``
+    never contributes.
+    """
+    arm = "\n".join(
+        line for line in arm.splitlines() if not line.strip().startswith("#")
+    )
+    split = _split_pattern_body(arm)
+    if split is None:
+        return set()
+    pattern, body = split
+    if body.strip() not in ("", ":"):
+        return set()
+    return _pattern_alternatives(pattern)
 
 
 def accepted_configurations(build_sh_text: str) -> set[str] | None:
