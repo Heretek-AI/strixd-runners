@@ -161,3 +161,265 @@ path remains locally verifiable.
   present. Full multi-GB tarball OCI builds were not run during R1
   verification (acceptance is shellcheck + matrix output); the nfpm
   packaging path was verified against a stub rootfs instead.
+
+## R2 — upstream `llama.cpp` build flags (verified by reading, 2026-12-21)
+
+Verified against a shallow clone of `ggml-org/llama.cpp` at HEAD
+`d0a75b311e63` (2026-12-20); paths below are relative to that
+upstream tree. The Runner `Dockerfile` clones the same upstream
+project at `UPSTREAM_REF` (empty = default branch HEAD).
+
+- HIP (`rocm-gfx1151`): `docs/build.md:402` configures with
+  `-DGGML_HIP=ON -DGPU_TARGETS=gfx1030` and `docs/build.md:401` sets
+  `HIPCXX="$(hipconfig -l)/clang"` / `HIP_PATH="$(hipconfig -R)"`.
+  `ggml/src/ggml-hip/CMakeLists.txt:35-40` forwards `AMDGPU_TARGETS`
+  to `GPU_TARGETS` (when the latter is unset) and then to
+  `CMAKE_HIP_ARCHITECTURES`, and `.devops/rocm.Dockerfile:50,69-70`
+  passes `-DAMDGPU_TARGETS="$ROCM_DOCKER_ARCH"`. So the prompt's
+  `-DAMDGPU_TARGETS=gfx1151` works via that forwarding; the Runner
+  `Dockerfile` passes both `-DAMDGPU_TARGETS=gfx1151` and
+  `-DGPU_TARGETS=gfx1151` with `-DGGML_HIP=ON` to be explicit for
+  either spelling. `ggml/CMakeLists.txt:216` defines `GGML_HIP` (OFF
+  by default) and `ggml/src/ggml-hip/CMakeLists.txt:46-48` requires
+  the `hip`, `hipblas`, and `rocblas` CMake packages from `ROCM_PATH`
+  (the ROCm nightly base sets `ROCM_PATH=/opt/strixd/rocm/current`).
+- Vulkan (`vulkan`): `ggml/CMakeLists.txt:225` defines `GGML_VULKAN`
+  (OFF by default). `docs/build.md:468` states the Vulkan build
+  needs the Vulkan C/C++ headers and loader development library and
+  builds Shaderc from source (CMake 3.22.1+, Python 3);
+  `docs/build.md:541-545` gives `apt-get install libvulkan-dev
+  python3` for Debian/Ubuntu, and `.devops/vulkan.Dockerfile:33`
+  installs `build-essential ca-certificates cmake git libssl-dev
+  libvulkan-dev python3`. No separate `glslang`/`spirv-tools` apt
+  packages are needed: `docs/build.md:470` states Shaderc, glslang
+  and SPIRV-Tools are linked into the Vulkan code. The Runner uses
+  `-DGGML_VULKAN=ON` plus the `libvulkan-dev`/`libvulkan1` packages
+  (runtime loader also installed so `llama-server --version` runs in
+  the built OCI image). No Ninja is required: both upstream
+  Dockerfiles use the default generator.
+- Install layout: `tools/server/CMakeLists.txt:77` installs the
+  `llama-server` target `RUNTIME`, root `CMakeLists.txt:40-41` puts
+  runtime and library output in `build/bin`, and
+  `CMakeLists.txt:75,79` defaults `BUILD_SHARED_LIBS` ON on Linux
+  (`ggml/CMakeLists.txt:86` defaults `GGML_BACKEND_DL` OFF). Upstream
+  Dockerfiles therefore copy `build/bin/*` together with the `.so`
+  files into one directory (`.devops/rocm.Dockerfile:75-79`,
+  `.devops/vulkan.Dockerfile:45-49`). The checked-in `nfpm.yaml`
+  template packages only the `bin/` tree, so the Runner `Dockerfile`
+  instead configures `-DBUILD_SHARED_LIBS=OFF` (the static-build
+  option documented at `docs/build.md:64-68`; `LLAMA_BUILD_TESTS`
+  exists at root `CMakeLists.txt:132`), installs with
+  `-DCMAKE_INSTALL_PREFIX=/opt/strixd/runners/llama-cpp`, verifies
+  `bin/llama-server` landed there, and falls back to copying
+  `build/bin/llama-server` if the install layout ever changes.
+  External libraries (HIP/rocBLAS from the ROCm base, the Vulkan
+  loader) remain dynamic, which is why the `rocm-gfx1151` Runner
+  keeps its ROCm base dependency below.
+- `-DGGML_NATIVE=OFF` is set for both configurations so the Runner
+  is not tuned to the build host CPU (upstream's Vulkan Dockerfile
+  passes it at `.devops/vulkan.Dockerfile:42`; its ROCm Dockerfile
+  does not).
+
+## R2 — configuration, version, and base-image decisions (2026-12-21)
+
+- Base image: Docker cannot select `FROM` conditionally, so
+  `build.sh` resolves `BASE_IMAGE` fully and passes it as a build
+  arg (default in the `Dockerfile`: `ubuntu:24.04`). For
+  `rocm-gfx1151` that is `ROCM_IMAGE` if set, else an explicit
+  `BASE_IMAGE`, else
+  `ghcr.io/heretek-ai/strixd-rocm-nightly-gfx1151:<tag>` where the
+  tag is the sanitized `ROCM_VERSION` (resolved live via
+  `scripts/resolve-rocm-nightly.sh` under `timeout 120` when neither
+  is set, mirroring `scripts/build-rocm-base.sh`). For `vulkan` it
+  is `ubuntu:24.04` (or an explicit `BASE_IMAGE`); the vulkan Runner
+  never layers on the ROCm base.
+- Depends: the `rocm-gfx1151` Runner packages depend on
+  `strixd-rocm-nightly-gfx1151`. The vulkan Runner does not use
+  ROCm, so the renderer removes that `depends` entry for `vulkan`
+  (rendering `depends: []` when it was the only entry) and fails if
+  a rocm rendering lost it. The checked-in `nfpm.yaml` stays the
+  template unchanged (it carries the ROCm dependency; only the
+  rendered effective config for `vulkan` drops it).
+- Runner version derivation: an explicit `RUNNER_VERSION` (env or
+  `--runner-version`) wins as-is. If only `UPSTREAM_REF` is set and
+  it looks like a version/tag (optional leading `v` followed by a
+  digit), the version derives from the ref with the leading `v`
+  stripped; otherwise it defaults to `0.1.0` (the template default).
+  Sanitization for `nfpm`: a leading `v` is stripped only when
+  followed by a digit, characters outside `[A-Za-z0-9.+~-]` map to
+  `-`, and the result must start with a digit and contain no `..`,
+  whitespace, `/`, or `\` — anything else is rejected. Verified:
+  `--upstream-ref v2.3.4` produced version `2.3.4`, and
+  `--runner-version v9.9+rc1` produced version `9.9+rc1` (default
+  OCI tag `9.9-rc1-rocm-gfx1151`; the configuration suffix keeps
+  same-version tags distinct per configuration). OCI tags
+  additionally map `+`/`~` and other invalid characters to `-`
+  (max 128 chars), as in R1.
+- The output package filenames are never constructed from the raw
+  version string: `build.sh` finds the file `nfpm` produced with
+  `find -maxdepth 1 -name '*.deb'`/`*.rpm` in a per-run directory
+  and moves it into `OUTPUT_DIR/<configuration>/`, mirroring R1
+  (both configurations share the package name/version, so the
+  per-configuration directory keeps their outputs distinct).
+- Container smoke after an OCI build runs the installed
+  `llama-server --version` plus `file` (ELF) and `ldd` (no
+  `not found`) checks inside the image; the `--skip-oci` path runs
+  the same three checks locally on the supplied tree. That path
+  takes the tree from `--bin-dir`/`LLAMA_BIN_DIR` and was exercised
+  with a stub ELF `llama-server` (a copy of the system `true`), so
+  no GPU is needed to verify packaging.
+
+## R2 — Verification performed (2026-12-21)
+
+- `shellcheck runners/llama-cpp/build.sh` exits 0;
+  `./runners/llama-cpp/build.sh --help` exits 0 and the help text
+  matches the implemented flags.
+- Stub packaging with `nfpm` 2.49.2 (`--skip-oci --bin-dir <stub>`
+  with the stub ELF above) produced `.deb` and `.rpm` for both
+  configurations. Inspected with `ar`/`tar` for the `.deb` (no
+  `dpkg-deb` on the dev host) and `rpm --requires` plus
+  `rpm2cpio | cpio -t` for the `.rpm`: the rocm packages carry
+  `Depends`/`Requires: strixd-rocm-nightly-gfx1151`, the vulkan
+  packages carry neither, and both payloads land at
+  `/opt/strixd/runners/llama-cpp/bin/llama-server`.
+- Bad inputs verified non-zero: unknown `--configuration` (exit 1),
+  unknown flag (exit 2), `--runner-version 1.0/bad` and `-1.0`
+  (exit 1), and `--skip-oci` without `--bin-dir`/`LLAMA_BIN_DIR`
+  (exit 1).
+- Not verified: a real OCI build (full ROCm base pull plus upstream
+  compile) was not run; only the stub packaging path, the
+  container-smoke command shape, and `--help` were exercised
+  locally. A real OCI build remains for later CI verification.
+- Reviewer regressions (fixed before PR): the `nfpm` renderer's
+  no-trailing-slash substitution referenced an undefined variable;
+  verified fixed by packaging from a template variant with
+  `src: ./build/llama-cpp/bin` (no trailing slash), which now
+  produces `.deb` and `.rpm`. The `Dockerfile` and container smoke
+  `ldd` checks now also accept a static executable (`not a
+  dynamic executable`) instead of aborting under `set -e`, mirroring
+  the local smoke check.
+- SonarCloud (`docker:S6471`, `shell:S131`) fixed at the root: the
+  Runner `Dockerfile` creates a non-root system user `strixd`
+  (added to `render`/`video` groups when present) and ends with
+  `USER strixd`, so the published image does not run as root by
+  default; a supervisor may still override with its own user/group
+  mapping. `build.sh` case statements gained explicit default
+  clauses. The remaining `shell:S7688` `[` vs `[[` code smells
+  match the pre-existing style of `scripts/build-rocm-base.sh`
+  (R1) and do not affect the Security Rating gate.
+- CodeRabbit regressions (fixed before merge): the default OCI
+  tag now suffixes the configuration (`<version>-<configuration>`)
+  so same-version builds never share a tag; packages land in
+  `OUTPUT_DIR/<configuration>/` so the two configurations cannot
+  overwrite each other in a shared output directory; and the
+  rendered `nfpm` config gains per-packager `overrides.depends`
+  (verified with `nfpm` 2.49.2: `overrides.depends` replaces the
+  base `depends` list, so the ROCm base dep is repeated per
+  packager for `rocm-gfx1151`). Upstream evidence: `ggml-vulkan`
+  links `Vulkan::Vulkan` (`ggml/src/ggml-vulkan/CMakeLists.txt:56`),
+  so `vulkan` packages declare `libvulkan1` (deb) / `vulkan-loader`
+  (rpm) instead of an empty `depends: []` base list; and
+  `GGML_OPENMP` defaults ON (`ggml/CMakeLists.txt:250`), so both
+  configurations declare the OpenMP runtime (`libgomp1` deb /
+  `libgomp` rpm). The renderer merges those lists into any existing
+  template `overrides:` mapping (preserving unrelated packager
+  settings, never duplicating the top-level key) and starts from the
+  template's base `depends:` (minus the ROCm dep for `vulkan`), so
+  extra template dependencies survive; verified against template
+  variants with extra base deps and pre-existing `overrides:`.
+  The default OCI tag is not truncated to 128 chars: an over-length
+  version-plus-configuration tag is rejected by validation on the
+  OCI path instead of silently losing its configuration suffix.
+  The merge parser skips blank lines and comments inside dependency
+  lists, applies the `vulkan` ROCm exclusion to the combined
+  base-plus-override lists, and rejects flow-style `overrides:`
+  mappings with a clear error instead of emitting invalid YAML
+  (all verified with template variants). The `vulkan` ROCm
+  exclusion filters by package identity (first token), so
+  version-constrained dependencies are excluded too (`name (>=
+  v)` deb form, `name >= v` rpm form, verified in per-packager
+  overrides for both configurations; the same identity check
+  gates the `rocm-gfx1151` requirement). YAML anchors/tags on
+  `overrides:` and packager headers (`overrides: &packagers`,
+  `deb: &common`) are accepted as block-mapping properties;
+  only a remaining `{`/`[` inline value is rejected as
+  flow-style. Note: a Debian-style constraint in the shared base
+  `depends:` list is rejected by `nfpm`'s rpm packager itself
+  (`Rpm: malformed relation ... (>= ...)`), so constraints
+  belong in the per-packager `overrides:` lists. Both
+  section-boundary scans in the merge skip comment-only lines,
+  so a comment between a packager header and its `depends:`
+  block (e.g. under an anchored `deb: &common` header) no
+  longer truncates the section and drops the declared
+  dependencies; verified for both packagers.
+
+## R2 — renderer parity port (2026-12-21)
+
+- The hardened `nfpm` renderer from the R3 libosmos Runner was
+  ported into the llama-cpp renderer's embedded `python3` heredoc,
+  together with the two contract fixes the libosmos copy carries:
+  (1) `_strip_props` drops leading anchor/tag tokens before
+  flow-list detection in `_parse_list`, so an anchored flow base
+  list (`depends: &based [...]`) parses; (2) `_split_flow_items`
+  splits flow sequences quote/bracket-aware, so quoted constraints
+  containing commas survive intact; (3) block items match at any
+  deeper indent and `_parse_list` stops at the first non-item
+  line, reconstructing the exact original range (no dropped
+  deeper-indented items); (4) packager sections are matched
+  case-insensitively at the inferred actual indent (first
+  non-comment child level under `overrides:`) and headers are
+  normalized to lowercase (`Deb:` renders as `deb:`); (5)
+  duplicate packager sections are rejected loudly
+  (`ERROR: duplicate overrides section ...`); (6) the ROCm gate
+  runs on the FINAL per-packager lists, so a ROCm dep present only
+  in `overrides:` satisfies `rocm-gfx1151` (the `vulkan` exclusion
+  still filters by first-token identity over base+existing+required);
+  (7) the rendered `version:` field value is verified directly by
+  regex capture, not by whole-text substring. Contract fixes:
+  (8) the ROCm version pin (`PIN_ROCM_VERSION` env with the
+  `__DEFAULT__` sentinel, `--pin-rocm-version` in both forms,
+  regex plus `..`/`-tests-` rejection; deb
+  `strixd-rocm-nightly-gfx1151 (>= <pin>)`, rpm
+  `strixd-rocm-nightly-gfx1151 >= <pin>`, flowing into the OCI
+  path after the resolver and as the `--skip-oci` default from
+  `ROCM_VERSION`); (9) the upstream-commit cache input
+  (`UPSTREAM_REPO` default `ggml-org/llama.cpp`, `UPSTREAM_COMMIT`
+  env/`--upstream-commit` with 40-hex validation and mismatch
+  die, GitHub API resolution in the OCI path via `timeout 30 curl
+  --proto '=https' --proto-redir '=https' --max-time 30`, passed
+  as the `UPSTREAM_COMMIT` build arg; the `Dockerfile` clone layer
+  fetches and checks out `FETCH_HEAD` when it is set, keeping the
+  `--branch`/plain-clone fallbacks). `--help` and the Environment
+  lists document both new inputs.
+- Divergence closed: the R2 renderer now equals the R3 renderer
+  logic modulo engine specifics (two configurations with the
+  vulkan dependency set `libvulkan1`/`libgomp1` deb /
+  `vulkan-loader`/`libgomp` rpm and the identity-based ROCm
+  exclusion, the `./build/llama-cpp/bin/` staging placeholder in
+  both slash forms, the `llama-server` binary set, and the
+  per-configuration OCI tags and output directories). The
+  round-5 comment-line skipping in both section-boundary scans is
+  subsumed by the ported logic and re-verified by test; the
+  round-4 identity exclusion, flow-mapping rejection, and
+  anchored-header acceptance are preserved.
+- Verification (local, `nfpm` 2.49.2, stub ELF `llama-server`):
+  `shellcheck` exit 0; `--help` exit 0 including the new flags;
+  a 25-case matrix over both configurations passed (anchored flow
+  base list, indent-4 sections with capital headers verified in
+  package metadata, duplicate-section rejection, deeper-indented
+  items, quoted flow constraint with comma, hardcoded-version
+  field rejection, space-before-colon, ROCm-only-in-overrides for
+  both configurations, comment-line and constrained-dep guards,
+  flow-mapping rejection, anchored headers, canonical templates
+  with pin/plain/vulkan dependency sets and the
+  `/opt/strixd/runners/llama-cpp/bin/llama-server` payload, the
+  no-trailing-slash staging placeholder variant, and bad-input
+  exits for invalid `--upstream-commit`/`--pin-rocm-version` and
+  unknown flags); `docker build --check runners/llama-cpp` exit 0.
+- Not verified: a real OCI build (ROCm base pull plus upstream
+  compile) and the live GitHub API commit resolution including
+  the explicit-commit mismatch die (that code runs only on the
+  OCI path after the base-image resolution; the explicit-value
+  40-hex validation is verified locally). The llama `Dockerfile`
+  has no `curl` download step, so no `--proto`/`--max-time`
+  hardening was needed there.
