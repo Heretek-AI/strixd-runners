@@ -36,6 +36,9 @@ jobs:
       - name: Check runners.json entries correspond to building paths
         run: python3 scripts/check-runners-consistency.py
 
+      - name: Check publication gate (supports + completeness)
+        run: python3 scripts/check-publication-gate.py
+
       - name: Check nfpm manifests exist for every runner
         run: |
           test -f runners/rocm-nightly-gfx1151/nfpm.yaml

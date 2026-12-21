@@ -59,6 +59,10 @@
       "upstream_repo": "ggml-org/llama.cpp",
       "configuration": "rocm-gfx1151",
       "recipe_dir": "runners/llama-cpp",
+      "supports": {
+        "draft_kinds": [],
+        "min_build": null
+      },
       "channels": {
         "nightly": null,
         "verified": null
@@ -70,6 +74,10 @@
       "upstream_repo": "ggml-org/llama.cpp",
       "configuration": "vulkan",
       "recipe_dir": "runners/llama-cpp",
+      "supports": {
+        "draft_kinds": [],
+        "min_build": null
+      },
       "channels": {
         "nightly": null,
         "verified": null
