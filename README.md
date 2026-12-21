@@ -8,8 +8,8 @@ Nightly ROCm (`TheRock gfx1151`) `.deb`, `.rpm`, and GHCR OCI **Runner** build f
 | --- | --- | --- |
 | `rocm-nightly-gfx1151` | `https://nightly.repo.amd.com/rocm/core/tarball/` | `rocm-gfx1151` (shared base package & OCI layer) |
 | `libosmos` | `mrsirg97-rgb/libosmos` | `rocm-gfx1151` |
-| `project-maya` | `mw00/project-maya` | `rocm-gfx1151`, `vulkan` |
-| `gufo` | `gufo-org/gufo` | `rocm-gfx1151`, `vulkan` |
+| `project-maya` | `mw00/project-maya` | `rocm-gfx1151` |
+| `gufo` | `gufo-org/gufo` | `rocm-gfx1151` |
 | `crucible-strix-halo` | `jaedync/crucible-strix-halo` | `rocm-gfx1151` |
 | `llama-cpp` | `ggml-org/llama.cpp` | `rocm-gfx1151`, `vulkan` |
 

@@ -21,8 +21,8 @@ name: Nightly build
 # The package version passed to build.sh differs when the upstream ref
 # is not version-like (build.sh requires a leading digit): it falls
 # back to 0.0.0+<run_id>; the registry `version` above is unaffected.
-# vulkan configurations for project-maya/gufo have no upstream Vulkan
-# build (R4 verified) and are skipped with ::warning::, never failed.
+# project-maya/gufo are ROCm-only (R4 verified: no upstream Vulkan
+# build); runners.json carries no vulkan entries for them (S-14).
 # Any hard build failure fails the matrix leg and blocks publish
 # (needs: build), so a partial release is never published.
 
@@ -195,22 +195,10 @@ jobs:
         uses: mozilla-actions/sccache-action@fd02668681acd5f960e1372061bee5e3e987195c # v0.0.11
 
       - name: Dispatch engine build
-        id: dispatch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          echo "skipped=false" >> "$GITHUB_OUTPUT"
-
-          # Known-unpopulatable entries (R4 verified: no upstream Vulkan
-          # for maya/gufo). Skip loudly, never fail the nightly over them.
-          if { [ "$ENGINE" = "project-maya" ] || [ "$ENGINE" = "gufo" ]; } \
-            && [ "$CONFIGURATION" = "vulkan" ]; then
-            echo "::warning::Skipping ${TARGET_ID}: upstream ${ENGINE} has no Vulkan build (R4); entry stays unpopulated."
-            echo "skipped=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
           out_dir="$RUNNER_TEMP/dist"
           mkdir -p "$out_dir"
 
@@ -271,7 +259,6 @@ jobs:
           esac
 
       - name: Report produced packages
-        if: steps.dispatch.outputs.skipped != 'true'
         env:
           DIST_DIR: ${{ runner.temp }}/dist
         run: |
@@ -283,7 +270,6 @@ jobs:
           find "$DIST_DIR" -type f \( -name '*.deb' -o -name '*.rpm' \) | sort
 
       - name: Upload packages
-        if: steps.dispatch.outputs.skipped != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: packages-${{ matrix.id }}
@@ -332,14 +318,8 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/built.json"
           printf '[]' > "$out"
-          while IFS=$'\t' read -r id engine configuration upstream_tag upstream_sha rocm_version; do
+          while IFS=$'\t' read -r id upstream_tag upstream_sha rocm_version; do
             [ -n "$id" ] || continue
-            # maya/gufo vulkan legs are skipped in build (R4); no artifact.
-            if { [ "$engine" = "project-maya" ] || [ "$engine" = "gufo" ]; } \
-              && [ "$configuration" = "vulkan" ]; then
-              echo "::warning::Skipping ${id} at publish: no Vulkan build upstream (R4)."
-              continue
-            fi
             target_dir="$PKG_DIR/packages-$id"
             deb="$(find "$target_dir" -type f -name '*.deb' 2>/dev/null | sort | head -n 1)"
             if [ -z "$deb" ]; then
@@ -359,7 +339,7 @@ jobs:
               '. + [{id: $id, version: $version, sha256: $sha256}]' \
               "$out" > "$out.tmp" && mv "$out.tmp" "$out"
             echo "Collected ${id}: $(basename -- "$deb") sha256=$sha version=$version_val"
-          done < <(printf '%s' "$MATRIX_JSON" | jq -r '.[] | [.id, .engine, .configuration, (.upstream_tag // ""), (.upstream_sha // ""), (.rocm_version // "")] | @tsv')
+          done < <(printf '%s' "$MATRIX_JSON" | jq -r '.[] | [.id, (.upstream_tag // ""), (.upstream_sha // ""), (.rocm_version // "")] | @tsv')
           count="$(jq 'length' "$out")"
           if [ "$count" -gt 0 ]; then
             echo "has_built=true" >> "$GITHUB_OUTPUT"

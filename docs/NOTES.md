@@ -1317,3 +1317,23 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   40-hex validation is verified locally). The llama `Dockerfile`
   has no `curl` download step, so no `--proto`/`--max-time`
   hardening was needed there.
+
+## S-14 — runners.json manifest truth (2026-12-21)
+
+- Removed `project-maya-vulkan` and `gufo-vulkan` from
+  `runners.json` (8 -> 6 entries). Both `build.sh` files reject
+  `vulkan` (R4 verified: no upstream Vulkan build for either
+  Engine); the entries advertised builds that cannot exist.
+  `llama-cpp-vulkan` stays — llama.cpp genuinely builds Vulkan.
+- Added `scripts/check-runners-consistency.py`, wired into CI:
+  every entry's `configuration` must be accepted by its
+  `recipe_dir/build.sh` `case "$CONFIGURATION"` accepting (`;;`)
+  branches, and `Dockerfile`/`nfpm.yaml`/`build.sh` must exist.
+  An explicit `vulkan) die ...` rejection branch never counts as
+  accepted. Verified: the pre-fix manifest fails naming both
+  vulkan entries; the fixed manifest passes
+  (`runners.json consistency OK: 6 entries`).
+- Removed the now-dead maya/gufo-vulkan skip legs from
+  `nightly-build.yml` (dispatch + collect); a vulkan matrix entry
+  for those Engines can no longer be emitted because
+  `check-upstream-changes.sh` matrices derive from `runners.json`.
