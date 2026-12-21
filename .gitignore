@@ -1,0 +1,8 @@
+dist/
+build/
+*.deb
+*.rpm
+*.tar.gz
+.scratch/
+lefthook-local.yml
+.claude/settings.local.json

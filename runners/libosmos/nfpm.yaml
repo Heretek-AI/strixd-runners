@@ -1,0 +1,18 @@
+name: strixd-runner-libosmos
+arch: amd64
+platform: linux
+version: "${RUNNER_VERSION:-0.1.0}"
+section: utils
+priority: optional
+maintainer: "Heretek-AI <maintainers@heretek-ai.org>"
+description: "libosmos deterministic C/HIP inference Engine Runner for AMD Strix Halo (gfx1151)."
+homepage: "https://github.com/mrsirg97-rgb/libosmos"
+license: "Apache-2.0"
+depends:
+  - strixd-rocm-nightly-gfx1151
+
+contents:
+  - src: ./build/libosmos/bin/
+    dst: /opt/strixd/runners/libosmos/bin
+    file_info:
+      mode: 0755

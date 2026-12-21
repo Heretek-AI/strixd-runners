@@ -1,0 +1,19 @@
+name: strixd-rocm-nightly-gfx1151
+arch: amd64
+platform: linux
+version: "${ROCM_VERSION:-0.0.0}"
+section: libs
+priority: optional
+maintainer: "Heretek-AI <maintainers@heretek-ai.org>"
+description: |
+  Shared AMD TheRock nightly ROCm runtime for Strix Halo (gfx1151),
+  installed under /opt/strixd/rocm/<version> with a /opt/strixd/rocm/current symlink.
+homepage: "https://github.com/Heretek-AI/strixd-runners"
+license: "MIT"
+
+contents:
+  - src: ./build/rocm-rootfs/
+    dst: /opt/strixd/rocm/${ROCM_VERSION}
+  - dst: /opt/strixd/rocm/current
+    src: /opt/strixd/rocm/${ROCM_VERSION}
+    type: symlink

@@ -1,0 +1,18 @@
+name: strixd-runner-llama-cpp
+arch: amd64
+platform: linux
+version: "${RUNNER_VERSION:-0.1.0}"
+section: utils
+priority: optional
+maintainer: "Heretek-AI <maintainers@heretek-ai.org>"
+description: "llama.cpp ROCm/Vulkan baseline inference Engine Runner for AMD Strix Halo (gfx1151)."
+homepage: "https://github.com/ggml-org/llama.cpp"
+license: "MIT"
+depends:
+  - strixd-rocm-nightly-gfx1151
+
+contents:
+  - src: ./build/llama-cpp/bin/
+    dst: /opt/strixd/runners/llama-cpp/bin
+    file_info:
+      mode: 0755

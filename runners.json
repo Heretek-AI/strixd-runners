@@ -1,0 +1,101 @@
+{
+  "schema": "strixd.runners.v1",
+  "rocm_base": {
+    "target": "gfx1151",
+    "source_index": "https://nightly.repo.amd.com/rocm/core/tarball/",
+    "channels": {
+      "nightly": null,
+      "verified": null
+    }
+  },
+  "runners": [
+    {
+      "id": "libosmos-rocm-gfx1151",
+      "engine": "libosmos",
+      "upstream_repo": "mrsirg97-rgb/libosmos",
+      "configuration": "rocm-gfx1151",
+      "recipe_dir": "runners/libosmos",
+      "channels": {
+        "nightly": null,
+        "verified": null
+      }
+    },
+    {
+      "id": "project-maya-rocm-gfx1151",
+      "engine": "project-maya",
+      "upstream_repo": "mw00/project-maya",
+      "configuration": "rocm-gfx1151",
+      "recipe_dir": "runners/project-maya",
+      "channels": {
+        "nightly": null,
+        "verified": null
+      }
+    },
+    {
+      "id": "project-maya-vulkan",
+      "engine": "project-maya",
+      "upstream_repo": "mw00/project-maya",
+      "configuration": "vulkan",
+      "recipe_dir": "runners/project-maya",
+      "channels": {
+        "nightly": null,
+        "verified": null
+      }
+    },
+    {
+      "id": "gufo-rocm-gfx1151",
+      "engine": "gufo",
+      "upstream_repo": "gufo-org/gufo",
+      "configuration": "rocm-gfx1151",
+      "recipe_dir": "runners/gufo",
+      "channels": {
+        "nightly": null,
+        "verified": null
+      }
+    },
+    {
+      "id": "gufo-vulkan",
+      "engine": "gufo",
+      "upstream_repo": "gufo-org/gufo",
+      "configuration": "vulkan",
+      "recipe_dir": "runners/gufo",
+      "channels": {
+        "nightly": null,
+        "verified": null
+      }
+    },
+    {
+      "id": "crucible-strix-halo-rocm-gfx1151",
+      "engine": "crucible-strix-halo",
+      "upstream_repo": "jaedync/crucible-strix-halo",
+      "configuration": "rocm-gfx1151",
+      "recipe_dir": "runners/crucible-strix-halo",
+      "channels": {
+        "nightly": null,
+        "verified": null
+      }
+    },
+    {
+      "id": "llama-cpp-rocm-gfx1151",
+      "engine": "llama-cpp",
+      "upstream_repo": "ggml-org/llama.cpp",
+      "configuration": "rocm-gfx1151",
+      "recipe_dir": "runners/llama-cpp",
+      "channels": {
+        "nightly": null,
+        "verified": null
+      }
+    },
+    {
+      "id": "llama-cpp-vulkan",
+      "engine": "llama-cpp",
+      "upstream_repo": "ggml-org/llama.cpp",
+      "configuration": "vulkan",
+      "recipe_dir": "runners/llama-cpp",
+      "channels": {
+        "nightly": null,
+        "verified": null
+      }
+    }
+  ]
+}

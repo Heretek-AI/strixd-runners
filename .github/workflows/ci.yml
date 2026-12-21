@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate runners.json, scripts, and nfpm manifests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate runners.json structure
+        run: |
+          jq -e '
+            .schema == "strixd.runners.v1"
+            and (.rocm_base.target == "gfx1151")
+            and (.runners | type == "array" and length >= 5)
+            and all(.runners[];
+              (.id | type == "string")
+              and (.engine | type == "string")
+              and (.upstream_repo | type == "string")
+              and (.configuration | type == "string")
+              and (.recipe_dir | type == "string")
+              and (.channels | has("nightly") and has("verified"))
+            )
+          ' runners.json >/dev/null
+
+      - name: Check nfpm manifests exist for every runner
+        run: |
+          test -f runners/rocm-nightly-gfx1151/nfpm.yaml
+          while IFS= read -r dir; do
+            test -f "$dir/nfpm.yaml"
+          done < <(jq -r '.runners[].recipe_dir' runners.json | sort -u)
+
+      - name: ShellCheck scripts
+        run: shellcheck scripts/*.sh
