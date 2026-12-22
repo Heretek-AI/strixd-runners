@@ -1443,3 +1443,19 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   `docs/SIGNING.md`), and says so plainly when inactive.
 - `tests/test_watchdog_pointers.py` (11 pure-logic fixtures).
   70 tests total (1 skip without a local cosign binary).
+
+## Tier C dispositions recorded (2026-12-21)
+
+- S-61 (#18): spike only — see `docs/EXTERNAL_RUNNER_SPIKE.md`.
+  Trigger (a named/adopted vendor Engine) is unmet: core
+  `Engine` is a closed 5-variant enum of in-tree Engines and no
+  vendor Engine is named anywhere. No manifest entry added (a
+  digest-less placeholder would fail the spike's own acceptance
+  rule). Proposed digest-pinned, never-auto-selected shape is
+  documented for Depth-0/core confirmation.
+- S-76 (#19): DEFERRED until S-16 signing (strixd#41) + a signed
+  core APT/RPM repo exist. Today the Pages APT repo is
+  explicitly unsigned (index instructs `[trusted=yes]`);
+  building the bootstrap/mirror ecosystem now would anchor trust
+  to nothing. `apt install strixd` from a signed repo is the
+  preferred path. Disposition also recorded on issue #19.
