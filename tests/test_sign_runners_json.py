@@ -129,6 +129,7 @@ class SignHarnessTest(unittest.TestCase):
             (f"{base}/ci.yml@refs/heads/main", False),
             (f"https://github.com/Heretek-AI/strixd/.github/workflows/release.yml@refs/heads/main", False),
             (f"{base}/nightly-build.yml@refs/heads/feature-x", False),
+            ("https://githubXcom/Heretek-AI/strixd-runners/.github/workflows/nightly-build.yml@refs/heads/main", False),
             ("repo:Heretek-AI/strixd-runners:.github/workflows/nightly-build.yml@refs/heads/main", False),
         ]
         sites = {
@@ -142,7 +143,8 @@ class SignHarnessTest(unittest.TestCase):
             found = re.search(rx, text)
             self.assertIsNotNone(found, label)
             pattern = next(g for g in found.groups() if g)  # type: ignore[union-attr]
-            pattern = pattern.replace("\\.", ".")
+            # Test the production regexp byte-for-byte: no escape
+            # normalization (a dropped backslash must fail here).
             if label in ("nightly pin", "promote pin"):
                 own = nightly if label == "nightly pin" else promote
                 other = promote if label == "nightly pin" else nightly
