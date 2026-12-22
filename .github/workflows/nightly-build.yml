@@ -411,6 +411,10 @@ jobs:
               --sha256 "$sha256"
           done < <(jq -r '.[] | [.id, .version, .sha256] | @tsv' "$RUNNER_TEMP/built.json")
 
+      - name: "Publication gate (strict: every nightly populated)"
+        if: steps.collect.outputs.has_built == 'true'
+        run: python3 scripts/check-publication-gate.py --require-populated
+
       - name: Commit runners.json to main
         if: steps.collect.outputs.has_built == 'true'
         env:

@@ -1367,3 +1367,30 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   (amd64 `8aca8db9…`, arm64 `325e971b…`, computed by downloading
   the release tarballs) and run over `.github/workflows/*.yml`;
   the unittest suite runs in the validate job.
+
+## S-35 (runners side) — supports{} + publication gate (2026-12-21)
+
+- `runners.json`: llama-cpp entries (the only Engine with
+  `b<N>` builds and a draft-kinds concept) now carry
+  `"supports": {"draft_kinds": [], "min_build": null}`. Other
+  Engines omit `supports` (no capability claims without evidence).
+  Current core `RunnerEntry` (strixd) has no `deny_unknown_fields`,
+  so the additive key parses today; the core-owned selection
+  enforcement is flagged to Depth-0 in the PR (exact proposal:
+  `RunnerEntry.supports: Option<RunnerSupports>` with
+  `draft_kinds: Vec<String>` + `min_build: Option<u64>`,
+  `select_release` refusing a `b<N>` release below `min_build`
+  naming the entry).
+- New `scripts/check-publication-gate.py`, wired into CI
+  (default mode) and as a strict step
+  (`--require-populated`) in the nightly publish job before the
+  `runners.json` bot commit. Default mode: all-null manifest
+  passes (pre-first-publish back-compat); once any nightly is
+  populated, every entry + `rocm_base` must be populated.
+  Validates supports shape (unknown keys, bool/zero `min_build`,
+  duplicate/empty `draft_kinds`), channel triples
+  (version/url/sha256), verified==nightly equality, and the
+  `min_build` floor against `b<N>` versions (naming the entry).
+  Never gates on tag ordering.
+- `tests/test_check_publication_gate.py` (12 cases) + updater
+  supports-preservation. 55 tests total pass.
