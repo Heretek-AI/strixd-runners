@@ -32,32 +32,10 @@
       }
     },
     {
-      "id": "project-maya-vulkan",
-      "engine": "project-maya",
-      "upstream_repo": "mw00/project-maya",
-      "configuration": "vulkan",
-      "recipe_dir": "runners/project-maya",
-      "channels": {
-        "nightly": null,
-        "verified": null
-      }
-    },
-    {
       "id": "gufo-rocm-gfx1151",
       "engine": "gufo",
       "upstream_repo": "gufo-org/gufo",
       "configuration": "rocm-gfx1151",
-      "recipe_dir": "runners/gufo",
-      "channels": {
-        "nightly": null,
-        "verified": null
-      }
-    },
-    {
-      "id": "gufo-vulkan",
-      "engine": "gufo",
-      "upstream_repo": "gufo-org/gufo",
-      "configuration": "vulkan",
       "recipe_dir": "runners/gufo",
       "channels": {
         "nightly": null,
