@@ -451,7 +451,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/sign-runners-json.sh --keyless
-          bash scripts/sign-runners-json.sh --verify
+          bash scripts/sign-runners-json.sh --verify --identity-regexp '^https://github[.]com/Heretek-AI/strixd-runners/[.]github/workflows/nightly-build[.]yml@refs/heads/main$'
 
       - name: Attach signature bundle to release
         if: steps.collect.outputs.has_built == 'true'

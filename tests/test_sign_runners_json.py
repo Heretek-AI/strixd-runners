@@ -90,6 +90,84 @@ class SignHarnessTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("kill-switch", result.stderr)
 
+    def test_default_identity_regexp_is_san_form(self) -> None:
+        import re
+
+        script = (REPO_ROOT / "scripts" / "sign-runners-json.sh").read_text(encoding="utf-8")
+        match = re.search(r'COSIGN_IDENTITY_REGEXP:-([^}"]+)', script)
+        self.assertIsNotNone(match)
+        pattern = match.group(1)  # type: ignore[union-attr]
+        for subject, expected in [
+            (
+                "https://github.com/Heretek-AI/strixd-runners/.github/workflows/nightly-build.yml@refs/heads/main",
+                True,
+            ),
+            (
+                "https://github.com/Heretek-AI/strixd-runners/.github/workflows/promote-verified.yml@refs/heads/main",
+                True,
+            ),
+            (
+                "https://github.com/Heretek-AI/strixd/.github/workflows/release.yml@refs/heads/main",
+                False,
+            ),
+            (
+                "repo:Heretek-AI/strixd-runners:.github/workflows/nightly-build.yml@refs/heads/main",
+                False,
+            ),
+        ]:
+            self.assertEqual(bool(re.search(pattern, subject)), expected, subject)
+
+    def test_all_identity_pins_are_san_form(self) -> None:
+        import re
+
+        base = "https://github.com/Heretek-AI/strixd-runners/.github/workflows"
+        nightly = f"{base}/nightly-build.yml@refs/heads/main"
+        promote = f"{base}/promote-verified.yml@refs/heads/main"
+        matrix = [
+            (nightly, True),
+            (promote, True),
+            (f"{base}/ci.yml@refs/heads/main", False),
+            (f"https://github.com/Heretek-AI/strixd/.github/workflows/release.yml@refs/heads/main", False),
+            (f"{base}/nightly-build.yml@refs/heads/feature-x", False),
+            ("https://githubXcom/Heretek-AI/strixd-runners/.github/workflows/nightly-build.yml@refs/heads/main", False),
+            ("repo:Heretek-AI/strixd-runners:.github/workflows/nightly-build.yml@refs/heads/main", False),
+            # Anchor/escape boundary negatives: a weakened pin
+            # (lost ^, $, or \.yml escape) must fail these.
+            (f"prefix-{nightly}", False),
+            (f"prefix-{promote}", False),
+            (f"{nightly}-other", False),
+            (f"{promote}-other", False),
+            (nightly.replace(".yml", "Xyml"), False),
+            (promote.replace(".yml", "Xyml"), False),
+            (nightly.replace("github.com", "githubXcom"), False),
+            (promote.replace("github.com", "githubXcom"), False),
+        ]
+        sites = {
+            "harness default": (REPO_ROOT / "scripts" / "sign-runners-json.sh", r"COSIGN_IDENTITY_REGEXP:-([^}]+)"),
+            "watchdog": (REPO_ROOT / ".github" / "workflows" / "watchdog.yml", r"WATCHDOG_IDENTITY_REGEXP: '([^']+)'"),
+            "nightly pin": (REPO_ROOT / ".github" / "workflows" / "nightly-build.yml", r"nightly-build[^']*--identity-regexp '([^']+)'|--identity-regexp '([^']*nightly[^']+)'"),
+            "promote pin": (REPO_ROOT / ".github" / "workflows" / "promote-verified.yml", r"--identity-regexp '([^']*promote[^']+)'"),
+        }
+        for label, (path, rx) in sites.items():
+            text = path.read_text(encoding="utf-8")
+            found = re.search(rx, text)
+            self.assertIsNotNone(found, label)
+            pattern = next(g for g in found.groups() if g)  # type: ignore[union-attr]
+            # Test the production regexp byte-for-byte: no escape
+            # normalization (a dropped backslash must fail here).
+            if label in ("nightly pin", "promote pin"):
+                own = nightly if label == "nightly pin" else promote
+                other = promote if label == "nightly pin" else nightly
+                self.assertTrue(re.search(pattern, own), f"{label} must accept own SAN")
+                self.assertFalse(re.search(pattern, other), f"{label} must reject sibling SAN")
+                for subject, exp in matrix:
+                    if subject in (own, other):
+                        continue
+                    self.assertEqual(bool(re.search(pattern, subject)), exp, f"{label}: {subject}")
+            else:
+                for subject, exp in matrix:
+                    self.assertEqual(bool(re.search(pattern, subject)), exp, f"{label}: {subject}")
+
     @unittest.skipUnless(cosign_bin(), "cosign binary not available")
     def test_local_key_sign_verify_and_tamper(self) -> None:
         cosign = cosign_bin()

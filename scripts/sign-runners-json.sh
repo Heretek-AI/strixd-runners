@@ -2,10 +2,14 @@
 # Sign or verify runners.json with cosign (S-43).
 #
 # The catalog signing identity is CONFIRMED (2026-12-21, Depth-0/
-# user decision; see docs/SIGNING.md): keyless cosign bundles,
-# issuer https://token.actions.githubusercontent.com, subjects
-# repo:Heretek-AI/strixd-runners:.github/workflows/<workflow>@
-# refs/heads/main for nightly-build.yml and promote-verified.yml.
+# user decision; amended 2026-12-22 to the Fulcio URI SAN form,
+# matching strixd#110 ca2392e; see docs/SIGNING.md): keyless cosign
+# bundles, issuer https://token.actions.githubusercontent.com,
+# identities https://github.com/Heretek-AI/strixd-runners/
+# .github/workflows/<workflow>@refs/heads/main for
+# nightly-build.yml and promote-verified.yml. cosign matches
+# --certificate-identity against the Fulcio certificate SAN,
+# which Fulcio sets to the GitHub job-workflow URL.
 # This harness:
 #   * defaults to --dry-run (prints the plan, signs/verifies nothing);
 #   * supports local-key signing/verifying (tests only, never for
@@ -32,7 +36,7 @@
 set -euo pipefail
 
 usage() {
-  sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 FILE="runners.json"
@@ -40,7 +44,7 @@ BUNDLE=""
 MODE="dry-run"
 sign_key=""
 verify_key=""
-identity_regexp="${COSIGN_IDENTITY_REGEXP:-^repo:Heretek-AI/strixd-runners:\.github/workflows/(nightly-build|promote-verified)\.yml@refs/heads/main$}"
+identity_regexp="${COSIGN_IDENTITY_REGEXP:-^https://github\.com/Heretek-AI/strixd-runners/\.github/workflows/(nightly-build|promote-verified)\.yml@refs/heads/main$}"
 issuer="${COSIGN_ISSUER:-https://token.actions.githubusercontent.com}"
 COSIGN_BIN="${COSIGN_BIN:-cosign}"
 
