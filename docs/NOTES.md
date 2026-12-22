@@ -1337,3 +1337,33 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   `nightly-build.yml` (dispatch + collect); a vulkan matrix entry
   for those Engines can no longer be emitted because
   `check-upstream-changes.sh` matrices derive from `runners.json`.
+
+## S-13 (strixd-runners) — validator tests + gate completion (2026-12-21)
+
+- Added `tests/` (stdlib `unittest`, black-box CLI subprocess tests):
+  `test_validate_gate_report.py` (16 cases: exact-match pass incl.
+  rocm alias handling via manifest fixtures; uppercase/short/
+  63-char-prefix/different sha256, version-prefix and url
+  mismatches, http url, fail result, bad schema, runner-id
+  mismatch, missing sha256, naive `evaluated_at`, non-object
+  `hardware`, unknown runner), `test_update_runners_json.py`
+  (15 cases: nightly write + atomicity, exact promotion,
+  `--force` verified write, `rocm_base` target; uppercase/short
+  sha256, whitespace version, http/host-less url, verified
+  mismatch without force, null-nightly promotion, unknown id,
+  missing sha256), and `test_check_runners_consistency.py`
+  (12 cases pinning the S-14 case-arm parser + CLI gate).
+  43 tests pass locally (`python3 -m unittest discover -s tests`).
+- Tests scrub the scripts' env-fallback variables from the child
+  environment (hermetic under a polluted parent env, verified);
+  updater verified-mismatch cases isolate sha256-prefix and url
+  differences with version unchanged.
+- Mutation proof: replacing the validator's exact nightly-sha256
+  equality with a 63-char prefix check makes the prefix case
+  wrongly pass (rc=0 against the mutant) while the shipped test
+  asserts failure — the equality->prefix mutation is caught.
+- CI: shellcheck now covers `runners/*/build.sh` in addition to
+  `scripts/*.sh`; actionlint 1.7.12 is installed SHA-256-verified
+  (amd64 `8aca8db9…`, arm64 `325e971b…`, computed by downloading
+  the release tarballs) and run over `.github/workflows/*.yml`;
+  the unittest suite runs in the validate job.
