@@ -1497,3 +1497,19 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   not present here: no `scripts/check-drift.py`), so this is a
   glossary-only change; x3 byte-identity is Depth-0's check
   over the reported `sha256sum GLOSSARY.md`.
+
+## S-43 SAN alignment (2026-12-22)
+
+- Signing identity amended from the OIDC `repo:` subject claim
+  to the Fulcio URI SAN form, matching strixd#110 (`ca2392e`:
+  cosign `--certificate-identity` matches the cert SAN, which
+  Fulcio sets to the GitHub job-workflow URL; verified against
+  pinned cosign 3.1.7 `--help`). Identities:
+  `https://github.com/Heretek-AI/strixd-runners/.github/workflows/nightly-build.yml@refs/heads/main`
+  and `.../promote-verified.yml@refs/heads/main`. Harness
+  default regexp, nightly/promote exact self-verify pins, and
+  the watchdog regexp updated; per-workflow two-subject
+  allowlist and fail-closed behavior (dry-run default,
+  kill-switch) retained. No catalog signed by this change:
+  first signed publish still waits for the first populated
+  nightly channel.

@@ -114,7 +114,7 @@ jobs:
             exit 0
           fi
           bash scripts/sign-runners-json.sh --keyless
-          bash scripts/sign-runners-json.sh --verify
+          bash scripts/sign-runners-json.sh --verify --identity-regexp '^https://github[.]com/Heretek-AI/strixd-runners/[.]github/workflows/promote-verified[.]yml@refs/heads/main$'
 
       - name: Commit runners.json to main
         env:

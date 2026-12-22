@@ -8,11 +8,10 @@ name: Pointer watchdog
 # pages no one (Hal0 lesson). Only an explicit healthy/awaiting
 # verdict closes the issue; unknown/empty state is treated stale.
 
-# Signed-pointer verification (S-43) activates only after the
-# catalog signing identity is confirmed with Depth-0/strixd S-16:
-# set WATCHDOG_SIGNING_IDENTITY_CONFIRMED=1 plus the confirmed
-# identity regexp/issuer below, and the verify step runs when a
-# runners.json.bundle is tracked. Until then it reports plainly.
+# Signed-pointer verification (S-43): identity confirmed
+# 2026-12-21, amended 2026-12-22 to the Fulcio URI SAN form (see
+# docs/SIGNING.md). The verify step runs when a tracked
+# runners.json.bundle exists; without one it reports plainly.
 
 on:
   schedule:
@@ -34,9 +33,9 @@ jobs:
     timeout-minutes: 10
     env:
       ISSUE_TITLE: "Watchdog: stale runners pointer/catalog"
-      # Confirmed 2026-12-21 by Depth-0/user (see docs/SIGNING.md).
+      # Confirmed 2026-12-21 by Depth-0/user; SAN form per 2026-12-22 amendment (docs/SIGNING.md).
       WATCHDOG_SIGNING_IDENTITY_CONFIRMED: "1"
-      WATCHDOG_IDENTITY_REGEXP: '^repo:Heretek-AI/strixd-runners:\.github/workflows/(nightly-build|promote-verified)\.yml@refs/heads/main$'
+      WATCHDOG_IDENTITY_REGEXP: '^https://github[.]com/Heretek-AI/strixd-runners/[.]github/workflows/(nightly-build|promote-verified)[.]yml@refs/heads/main$'
       WATCHDOG_SIGNING_ISSUER: "https://token.actions.githubusercontent.com"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

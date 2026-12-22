@@ -1,12 +1,19 @@
-# Catalog signing (S-43) — identity CONFIRMED 2026-12-21
+# Catalog signing (S-43) — identity CONFIRMED 2026-12-21, amended 2026-12-22
 
 Status: **confirmed 2026-12-21 by Depth-0/user decision** as the
-single program signing identity, per-workflow subjects variant:
-cosign 3.1.7 keyless `sign-blob --bundle` (SHA-pinned installer),
-issuer `https://token.actions.githubusercontent.com`, subjects
-`repo:Heretek-AI/strixd-runners:.github/workflows/nightly-build.yml@refs/heads/main`
-and `.../promote-verified.yml@refs/heads/main` (exact allowlist,
-independent revocation). Bundle is attached to dated nightly
+single program signing identity, per-workflow subjects variant;
+**amended 2026-12-22 to the Fulcio URI SAN form** (user decision
+2026-12-22, merging strixd#110 with the divergence recorded):
+cosign matches `--certificate-identity` against the Fulcio
+certificate SAN — which Fulcio sets to the GitHub job-workflow
+URL — not the OIDC `repo:` subject claim (strixd#110 commit
+`ca2392e` rationale; cosign 3.1.7 `--help` confirms the
+certificate-identity values are URIs). Identities:
+`https://github.com/Heretek-AI/strixd-runners/.github/workflows/nightly-build.yml@refs/heads/main`
+and `.../promote-verified.yml@refs/heads/main` (exact
+per-workflow allowlist, independent revocation), issuer
+`https://token.actions.githubusercontent.com`, cosign 3.1.7
+keyless `sign-blob --bundle` (SHA-pinned installer). Bundle is attached to dated nightly
 releases AND committed beside `runners.json`; promotion equality
 holds across report == nightly == signed manifest. Core S-16
 (strixd#41) uses the same identity pattern/bundle format
@@ -29,15 +36,15 @@ default.
   signing secret to custody or rotate; the bundle is verifiable
   offline against the Fulcio chain + Rekor entry.
 - Issuer (OIDC): `https://token.actions.githubusercontent.com`
-- Subject allowlist (per-workflow, exact):
-  - `repo:Heretek-AI/strixd-runners:.github/workflows/nightly-build.yml@refs/heads/main`
-  - `repo:Heretek-AI/strixd-runners:.github/workflows/promote-verified.yml@refs/heads/main`
-- Shared vs per-workflow: the two subjects above share issuer and
-  tooling but are distinct identities, so either workflow can be
-  revoked independently. A single repo-ref subject
-  (`repo:Heretek-AI/strixd-runners:ref:refs/heads/main`) is the
-  simpler alternative if Depth-0 prefers one identity; the
-  verifier allowlist is the only place that choice materializes.
+- Identity allowlist (per-workflow, exact Fulcio URI SANs):
+  - `https://github.com/Heretek-AI/strixd-runners/.github/workflows/nightly-build.yml@refs/heads/main`
+  - `https://github.com/Heretek-AI/strixd-runners/.github/workflows/promote-verified.yml@refs/heads/main`
+  Self-verify pins each workflow's own identity exactly
+  (`--identity-regexp` anchored to that one SAN); the harness
+  default and the watchdog use the two-subject regexp.
+- Shared vs per-workflow: the two identities above share issuer
+  and tooling but are distinct, so either workflow can be
+  revoked independently.
 - Rotation: identity is bound to workflow file path + ref.
   Renaming/moving a workflow is a rotation event: update the
   verifier allowlist first, then the workflow. Revocation:
