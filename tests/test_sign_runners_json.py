@@ -115,7 +115,7 @@ class SignHarnessTest(unittest.TestCase):
                 False,
             ),
         ]:
-            self.assertEqual(bool(re.match(pattern, subject)), expected, subject)
+            self.assertEqual(bool(re.search(pattern, subject)), expected, subject)
 
     def test_all_identity_pins_are_san_form(self) -> None:
         import re
@@ -131,6 +131,15 @@ class SignHarnessTest(unittest.TestCase):
             (f"{base}/nightly-build.yml@refs/heads/feature-x", False),
             ("https://githubXcom/Heretek-AI/strixd-runners/.github/workflows/nightly-build.yml@refs/heads/main", False),
             ("repo:Heretek-AI/strixd-runners:.github/workflows/nightly-build.yml@refs/heads/main", False),
+            # Anchor/escape boundary negatives: a weakened pin
+            # (lost ^, $, or \.yml escape) must fail these.
+            (f"prefix-{nightly}", False),
+            (f"{nightly}-other", False),
+            (f"{promote}-other", False),
+            (nightly.replace(".yml", "Xyml"), False),
+            (promote.replace(".yml", "Xyml"), False),
+            (nightly.replace("github.com", "githubXcom"), False),
+            (promote.replace("github.com", "githubXcom"), False),
         ]
         sites = {
             "harness default": (REPO_ROOT / "scripts" / "sign-runners-json.sh", r"COSIGN_IDENTITY_REGEXP:-([^}]+)"),
@@ -148,15 +157,15 @@ class SignHarnessTest(unittest.TestCase):
             if label in ("nightly pin", "promote pin"):
                 own = nightly if label == "nightly pin" else promote
                 other = promote if label == "nightly pin" else nightly
-                self.assertTrue(re.match(pattern, own), f"{label} must accept own SAN")
-                self.assertFalse(re.match(pattern, other), f"{label} must reject sibling SAN")
+                self.assertTrue(re.search(pattern, own), f"{label} must accept own SAN")
+                self.assertFalse(re.search(pattern, other), f"{label} must reject sibling SAN")
                 for subject, exp in matrix:
                     if subject in (own, other):
                         continue
-                    self.assertEqual(bool(re.match(pattern, subject)), exp, f"{label}: {subject}")
+                    self.assertEqual(bool(re.search(pattern, subject)), exp, f"{label}: {subject}")
             else:
                 for subject, exp in matrix:
-                    self.assertEqual(bool(re.match(pattern, subject)), exp, f"{label}: {subject}")
+                    self.assertEqual(bool(re.search(pattern, subject)), exp, f"{label}: {subject}")
 
     @unittest.skipUnless(cosign_bin(), "cosign binary not available")
     def test_local_key_sign_verify_and_tamper(self) -> None:
