@@ -134,6 +134,7 @@ class SignHarnessTest(unittest.TestCase):
             # Anchor/escape boundary negatives: a weakened pin
             # (lost ^, $, or \.yml escape) must fail these.
             (f"prefix-{nightly}", False),
+            (f"prefix-{promote}", False),
             (f"{nightly}-other", False),
             (f"{promote}-other", False),
             (nightly.replace(".yml", "Xyml"), False),
