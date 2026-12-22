@@ -1484,3 +1484,16 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   CI verifies any tracked bundle when present. No bundle is
   tracked yet and no publish is fabricated: the first signed
   catalog lands with the first populated nightly channel.
+
+## ADR-0005 glossary amendment applied (2026-12-22)
+
+- `GLOSSARY.md` updated with the Depth-0/user-accepted
+  ADR-0005 §4 text verbatim (strixd PR #119 diff; upstream ADR
+  file still reads Proposed there — acceptance is the
+  2026-12-21 Depth-0/user decision relayed to this repo): Recipe slimmed to file
+  facts + footprint (launch flags removed), new Tune and
+  Assignment entries, Route maps to one Assignment, Slot
+  unchanged. This repo has no drift pin/checker (S-24 mirror
+  not present here: no `scripts/check-drift.py`), so this is a
+  glossary-only change; x3 byte-identity is Depth-0's check
+  over the reported `sha256sum GLOSSARY.md`.
