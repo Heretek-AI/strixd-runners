@@ -36,6 +36,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write  # cosign keyless signing (S-43)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,6 +74,47 @@ jobs:
           set -euo pipefail
           python3 scripts/update-runners-json.py \
             --id "$RUNNER_ID" --channel verified
+      - name: Install cosign 3.1.7 (SHA-256 verified)
+        env:
+          COSIGN_VERSION: "3.1.7"
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64)
+              asset="cosign-linux-amd64"
+              sum="51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe"
+              ;;
+            aarch64 | arm64)
+              asset="cosign-linux-arm64"
+              sum="c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977"
+              ;;
+            *)
+              echo "ERROR: unsupported architecture: $arch" >&2
+              exit 1
+              ;;
+          esac
+          url="https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/${asset}"
+          tmp="$(mktemp -d)"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 \
+            -o "$tmp/cosign" "$url"
+          printf '%s  %s\n' "$sum" "$tmp/cosign" | sha256sum -c -
+          sudo install -m 0755 "$tmp/cosign" /usr/local/bin/cosign
+          cosign version >/dev/null && echo "cosign ${COSIGN_VERSION} installed"
+
+      - name: Sign runners.json (keyless, confirmed S-43 identity)
+        env:
+          SIGNED_CATALOG_IDENTITY_CONFIRMED: "1"
+        run: |
+          set -euo pipefail
+          # Idempotent re-dispatch over identical bytes: keep the
+          # existing bundle instead of minting a churn commit.
+          if [ -f runners.json.bundle ] && [ -z "$(git status --porcelain -- runners.json)" ]; then
+            echo "::notice::runners.json unchanged and bundle present; keeping existing signature."
+            exit 0
+          fi
+          bash scripts/sign-runners-json.sh --keyless
+          bash scripts/sign-runners-json.sh --verify
 
       - name: Commit runners.json to main
         env:
@@ -80,12 +122,12 @@ jobs:
           RUNNER_ID: ${{ inputs.runner_id }}
         run: |
           set -euo pipefail
-          if git diff --quiet -- runners.json; then
-            echo "::notice::runners.json unchanged (already verified at this digest); nothing to commit."
+          if [ -z "$(git status --porcelain -- runners.json runners.json.bundle)" ]; then
+            echo "::notice::runners.json and bundle unchanged (already verified at this digest); nothing to commit."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add runners.json
+          git add runners.json runners.json.bundle
           git commit --signoff -m "chore(runners): promote ${RUNNER_ID} to verified [skip ci]"
           git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main

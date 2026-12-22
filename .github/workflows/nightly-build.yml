@@ -287,6 +287,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write  # cosign keyless signing (S-43)
     outputs:
       has_built: ${{ steps.collect.outputs.has_built }}
     steps:
@@ -414,6 +415,53 @@ jobs:
       - name: "Publication gate (strict: every nightly populated)"
         if: steps.collect.outputs.has_built == 'true'
         run: python3 scripts/check-publication-gate.py --require-populated
+      - name: Install cosign 3.1.7 (SHA-256 verified)
+        if: steps.collect.outputs.has_built == 'true'
+        env:
+          COSIGN_VERSION: "3.1.7"
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64)
+              asset="cosign-linux-amd64"
+              sum="51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe"
+              ;;
+            aarch64 | arm64)
+              asset="cosign-linux-arm64"
+              sum="c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977"
+              ;;
+            *)
+              echo "ERROR: unsupported architecture: $arch" >&2
+              exit 1
+              ;;
+          esac
+          url="https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/${asset}"
+          tmp="$(mktemp -d)"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 \
+            -o "$tmp/cosign" "$url"
+          printf '%s  %s\n' "$sum" "$tmp/cosign" | sha256sum -c -
+          sudo install -m 0755 "$tmp/cosign" /usr/local/bin/cosign
+          cosign version >/dev/null && echo "cosign ${COSIGN_VERSION} installed"
+
+      - name: Sign runners.json (keyless, confirmed S-43 identity)
+        if: steps.collect.outputs.has_built == 'true'
+        env:
+          SIGNED_CATALOG_IDENTITY_CONFIRMED: "1"
+        run: |
+          set -euo pipefail
+          bash scripts/sign-runners-json.sh --keyless
+          bash scripts/sign-runners-json.sh --verify
+
+      - name: Attach signature bundle to release
+        if: steps.collect.outputs.has_built == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          # Rerun-safe (--clobber replaces the bundle asset only).
+          gh release upload "$RELEASE_TAG" runners.json.bundle --clobber
 
       - name: Commit runners.json to main
         if: steps.collect.outputs.has_built == 'true'
@@ -422,13 +470,13 @@ jobs:
           RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
         run: |
           set -euo pipefail
-          if git diff --quiet -- runners.json; then
-            echo "::notice::runners.json unchanged; nothing to commit."
+          if [ -z "$(git status --porcelain -- runners.json runners.json.bundle)" ]; then
+            echo "::notice::runners.json and bundle unchanged; nothing to commit."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add runners.json
+          git add runners.json runners.json.bundle
           git commit --signoff -m "chore(runners): nightly update ${RELEASE_TAG} [skip ci]"
           git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
 

@@ -1459,3 +1459,28 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   building the bootstrap/mirror ecosystem now would anchor trust
   to nothing. `apt install strixd` from a signed repo is the
   preferred path. Disposition also recorded on issue #19.
+
+## S-43 wiring — confirmed identity, publication signing (2026-12-21)
+
+- Depth-0/user CONFIRMED the `docs/SIGNING.md` proposal as the
+  single program signing identity (per-workflow subjects,
+  cosign 3.1.7 keyless bundles). Harness gate flipped:
+  `--keyless` signs by default (explicit flag required),
+  `SIGNED_CATALOG_IDENTITY_CONFIRMED=0` kill-switch retained,
+  keyless verify defaults to the confirmed allowlist regexp +
+  GitHub Actions issuer (env/flag overridable).
+- `nightly-build.yml` publish job: SHA-pinned cosign install,
+  sign + self-verify after the strict publication gate,
+  bundle attached to the dated nightly release
+  (`gh release upload --clobber`, rerun-safe like the existing
+  asset step), bot commit now includes `runners.json.bundle`
+  (porcelain check covers the untracked bundle). Job gains
+  `id-token: write`.
+- `promote-verified.yml`: same install/sign/self-verify before
+  its bot commit (promotion equality binds the signed bytes);
+  `id-token: write` added.
+- Watchdog verify step flipped to confirmed
+  (`WATCHDOG_SIGNING_IDENTITY_CONFIRMED=1` + confirmed regexp);
+  CI verifies any tracked bundle when present. No bundle is
+  tracked yet and no publish is fabricated: the first signed
+  catalog lands with the first populated nightly channel.

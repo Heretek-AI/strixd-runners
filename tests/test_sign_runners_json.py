@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Tests for ``scripts/sign-runners-json.sh`` (S-43 prep harness).
 
-The harness is dry-run by default and refuses keyless signing
-until the catalog identity is confirmed (Depth-0). Local-key
+The harness is dry-run by default; keyless signing uses the
+confirmed identity (Depth-0, 2026-12-21) with an env kill-switch.
+Local-key
 sign/verify/tamper runs only when a cosign binary is available
 (COSIGN_BIN or PATH); CI installs a pinned cosign.
 """
@@ -57,22 +58,37 @@ class SignHarnessTest(unittest.TestCase):
             self.assertIn("dry-run", result.stdout)
             self.assertFalse((root / "runners.json.bundle").exists())
 
-    def test_keyless_refused_without_confirmation(self) -> None:
+    def test_keyless_kill_switch_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "runners.json").write_text("{}\n", encoding="utf-8")
-            result = self.run_harness(root, "--keyless")
+            result = self.run_harness(
+                root, "--keyless", extra_env={"SIGNED_CATALOG_IDENTITY_CONFIRMED": "0"}
+            )
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("disabled until", result.stderr)
+            self.assertIn("kill-switch", result.stderr)
 
-    def test_keyless_verify_requires_identity(self) -> None:
+    def test_keyless_verify_uses_confirmed_defaults(self) -> None:
+        # No identity args: the confirmed defaults apply, so the
+        # failure moves past identity validation to the bundle /
+        # cosign stage (never the identity-required refusal).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "runners.json").write_text("{}\n", encoding="utf-8")
+            result = self.run_harness(root, "--verify")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("--identity-regexp", result.stderr)
+
+    def test_keyless_verify_kill_switch_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "runners.json").write_text("{}\n", encoding="utf-8")
             (root / "runners.json.bundle").write_text("{}\n", encoding="utf-8")
-            result = self.run_harness(root, "--verify")
+            result = self.run_harness(
+                root, "--verify", extra_env={"SIGNED_CATALOG_IDENTITY_CONFIRMED": "0"}
+            )
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("--identity-regexp", result.stderr)
+            self.assertIn("kill-switch", result.stderr)
 
     @unittest.skipUnless(cosign_bin(), "cosign binary not available")
     def test_local_key_sign_verify_and_tamper(self) -> None:

@@ -74,6 +74,14 @@ jobs:
           sudo install -m 0755 "$tmp/cosign" /usr/local/bin/cosign
           cosign version >/dev/null && echo "cosign ${COSIGN_VERSION} installed"
 
+      - name: Verify tracked catalog bundle (when present)
+        run: |
+          if [ -f runners.json.bundle ]; then
+            bash scripts/sign-runners-json.sh --verify
+          else
+            echo "::notice::No runners.json.bundle tracked yet (first signed publish pending)."
+          fi
+
       - name: Python validator tests
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
 

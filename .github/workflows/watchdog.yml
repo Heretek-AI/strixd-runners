@@ -34,9 +34,9 @@ jobs:
     timeout-minutes: 10
     env:
       ISSUE_TITLE: "Watchdog: stale runners pointer/catalog"
-      # Post-confirmation only (see docs/SIGNING.md). Empty = disabled.
-      WATCHDOG_SIGNING_IDENTITY_CONFIRMED: "0"
-      WATCHDOG_IDENTITY_REGEXP: ""
+      # Confirmed 2026-12-21 by Depth-0/user (see docs/SIGNING.md).
+      WATCHDOG_SIGNING_IDENTITY_CONFIRMED: "1"
+      WATCHDOG_IDENTITY_REGEXP: '^repo:Heretek-AI/strixd-runners:\.github/workflows/(nightly-build|promote-verified)\.yml@refs/heads/main$'
       WATCHDOG_SIGNING_ISSUER: "https://token.actions.githubusercontent.com"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,7 +65,7 @@ jobs:
         run: |
           set -uo pipefail
           if [ ! -f runners.json.bundle ]; then
-            echo "::notice::No runners.json.bundle tracked; signed-pointer verify inactive (S-43 identity confirmation pending)."
+            echo "::notice::No runners.json.bundle tracked; signed-pointer verify inactive until the first signed publish."
             echo "result=inactive" >> "$GITHUB_OUTPUT"
             exit 0
           fi
