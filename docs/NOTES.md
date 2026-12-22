@@ -1418,3 +1418,28 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
 - Cosign 3.1.7 pinned in CI by SHA-256 (amd64 `51c91de4…`,
   arm64 `c84ae4e7…`, computed from downloaded release binaries);
   `tests/test_sign_runners_json.py` (4 cases). 59 tests total.
+
+## S-45 — pointer/catalog watchdog (2026-12-21)
+
+- New `scripts/watchdog-pointers.py` + daily
+  `.github/workflows/watchdog.yml` (cron `17 7 * * *` +
+  dispatch; always runs, no job-level `if`): probes live
+  `runners.json` nightly pointers against `nightly-*` releases
+  (every pointer tag must exist; the latest release must be
+  referenced by ≥1 pointer — a published release whose bot
+  commit missed is stale) and the Pages APT `Release` (SHA256
+  section must match live `Packages`/`Packages.gz`; `Packages`
+  must contain a Filename+SHA256 stanza). Pre-first-publish
+  state is explicit `awaiting-first-publish` (verified live
+  against the repo: no releases, Pages 404, exit 0), never a
+  silent skip — the Hal0 green-skip lesson.
+- Exactly-one-issue semantics in the workflow: stale/error
+  creates or comments the single `Watchdog: stale runners
+  pointer/catalog` issue and fails the job; healthy/awaiting
+  closes it. Signed-pointer verification (S-43) is a separate
+  step gated on a tracked `runners.json.bundle` AND
+  `WATCHDOG_SIGNING_IDENTITY_CONFIRMED=1` with pinned cosign —
+  inactive until Depth-0 confirms the identity (see
+  `docs/SIGNING.md`), and says so plainly when inactive.
+- `tests/test_watchdog_pointers.py` (11 pure-logic fixtures).
+  70 tests total (1 skip without a local cosign binary).
