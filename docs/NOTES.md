@@ -1547,3 +1547,16 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   XRT into the gufo image (or wire another reproducible XRT
   source), green CI leg, entry restored + channel populated.
   Issue #4 (R4) stays open until gufo publishes.
+
+- **Oversized release assets split (2026-12-23, issue #6):** nightly
+  run 51413462784 built all six legs green, then publish died
+  uploading `packages-llama-cpp-rocm-gfx1151.tar.gz` — GitHub
+  caps release assets at < 2 GiB (HTTP 422) and deb+rpm together
+  were ~2.2 GiB. Staging moved to
+  `scripts/stage-release-assets.sh`: each target's `.deb` and
+  `.rpm` upload as separate `<target>-<package>` assets (each
+  ~1.1 GiB, under the cap), and the runners.json nightly URL
+  names the `.deb` asset — the exact file whose SHA-256 the
+  channel records — so one-URL downloaders verify unchanged.
+  (An earlier split-tarball draft was replaced during review
+  because the recorded URL must resolve to a real asset.)
