@@ -1526,3 +1526,24 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   kill-switch) retained. No catalog signed by this change:
   first signed publish still waits for the first populated
   nightly channel.
+
+## R4 follow-up — gufo removed from runners.json (CI XRT blocker, 2026-12-23, issue #34)
+
+- The gufo nightly leg cannot build in CI: `runners/gufo/Dockerfile`
+  requires a prebuilt XRT prefix via `XRT_DIR`/`XRT_PREFIX`, XRT
+  has no distribution package, and upstream builds it Nix-only
+  (see R4 gufo section above). GitHub-hosted runners have no XRT
+  prefix, so the leg fails at configure — observed on nightly
+  run 51404543852 after the base-tag race (#31) and API-auth
+  (#32) fixes. Because the publication gate requires every
+  nightly channel populated, gufo blocked publication for all
+  runners.
+- Decision (owner, 2026-12-23): remove `gufo-rocm-gfx1151` from
+  `runners.json` (S-14 precedent for unbuildable entries).
+  Local builds are unchanged: `runners/gufo/build.sh` with
+  `XRT_DIR`/`XRT_PREFIX` set still works where a prebuilt XRT
+  prefix exists, and the recipe/Dockerfile stay in-tree.
+- Re-add criteria tracked in issue #34: bake a pinned prebuilt
+  XRT into the gufo image (or wire another reproducible XRT
+  source), green CI leg, entry restored + channel populated.
+  Issue #4 (R4) stays open until gufo publishes.
