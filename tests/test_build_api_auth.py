@@ -27,9 +27,14 @@ class BuildApiAuthTests(unittest.TestCase):
                 continue
             with self.subTest(script=str(script.relative_to(REPO_ROOT))):
                 self.assertIn('api_token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"', text)
+                # Token via curl config on fd 3, never via argv
+                # (-H appears in /proc cmdline on shared hosts).
+                self.assertIn("auth_args=(--config /dev/fd/3)", text)
                 self.assertIn(
-                    'auth_args+=(-H "Authorization: Bearer $api_token")', text
+                    'exec 3<<<"header = \\"Authorization: Bearer $api_token\\""',
+                    text,
                 )
+                self.assertNotIn('-H "Authorization', text)
 
 
 if __name__ == "__main__":

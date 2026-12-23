@@ -499,13 +499,19 @@ if [ "$skip_oci" = false ]; then
     # Optional bearer auth: unauthenticated calls share the
     # caller IP's rate budget and 403 under CI parallelism
     # (observed on the 2026-12-23 nightly). CI passes GH_TOKEN.
+    # The header goes through a curl config file on fd 3 (never
+    # argv, where /proc cmdline would expose the token locally).
     auth_args=()
     api_token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
     if [ -n "$api_token" ]; then
-      auth_args+=(-H "Authorization: Bearer $api_token")
+      auth_args=(--config /dev/fd/3)
+      exec 3<<<"header = \"Authorization: Bearer $api_token\""
     fi
     if ! commit_resp="$(timeout 30 curl --proto '=https' --proto-redir '=https' --max-time 30 -fsSL -H 'Accept: application/vnd.github+json' "${auth_args[@]}" "$api_url")"; then
       die "could not resolve upstream commit for $UPSTREAM_REPO@$resolve_ref ($api_url)"
+    fi
+    if [ -n "$api_token" ]; then
+      exec 3<&-
     fi
     resolved_commit="$(printf '%s' "$commit_resp" | jq -r '.sha // empty')"
     [ -n "$resolved_commit" ] || die "could not parse upstream commit SHA from API response"
