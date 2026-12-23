@@ -385,8 +385,8 @@ jobs:
             fi
             [ -n "$version_val" ] || { echo "ERROR: empty registry version for ${id}" >&2; exit 1; }
             jq --arg id "$id" --arg version "$version_val" \
-              --arg sha256 "$sha" \
-              '. + [{id: $id, version: $version, sha256: $sha256}]' \
+              --arg sha256 "$sha" --arg deb "$(basename -- "$deb")" \
+              '. + [{id: $id, version: $version, sha256: $sha256, deb: $deb}]' \
               "$out" > "$out.tmp" && mv "$out.tmp" "$out"
             echo "Collected ${id}: $(basename -- "$deb") sha256=$sha version=$version_val"
           done < <(printf '%s' "$MATRIX_JSON" | jq -r '.[] | [.id, (.upstream_tag // ""), (.upstream_sha // ""), (.rocm_version // "")] | join("\u001f")')
@@ -404,21 +404,13 @@ jobs:
           PKG_DIR: ${{ runner.temp }}/packages
         run: |
           set -euo pipefail
-          # Per-target subdirectories: distinct configurations of one
-          # Engine share nfpm name/version/arch (identical basenames),
-          # so a flat copy would silently overwrite. The tarball per
-          # target carries the collected digest's exact .deb.
-          mkdir -p release-assets
-          for d in "$PKG_DIR"/packages-*; do
-            [ -d "$d" ] || continue
-            base="$(basename -- "$d")"
-            dest="release-assets/$base"
-            mkdir -p "$dest"
-            find "$d" -type f \( -name '*.deb' -o -name '*.rpm' \) \
-              -exec cp -- {} "$dest/" \;
-            tar -czf "release-assets/${base}.tar.gz" -C "$dest" .
-          done
-          find release-assets -type f | sort
+          # Per-target subdirectories keep same-basename
+          # configurations from overwriting each other; the
+          # archive per target carries the collected digest's
+          # exact .deb. Oversized archives split into
+          # .part-aa/... parts (GitHub's <2GiB asset limit);
+          # see scripts/stage-release-assets.sh.
+          ./scripts/stage-release-assets.sh --pkg-dir "$PKG_DIR" --out-dir release-assets
 
       # Uses the preinstalled `gh` CLI instead of softprops/action-gh-release:
       # zizmor flags the action as superfluous-actions (info, non-zero exit),
@@ -434,7 +426,7 @@ jobs:
           # (rerunning a failed job reuses run id + date).
           files=()
           while IFS= read -r -d '' f; do files+=("$f"); done \
-            < <(find release-assets -type f \( -name '*.tar.gz' \) -print0 | sort -z)
+            < <(find release-assets -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -print0 | sort -z)
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "::notice::Release $RELEASE_TAG exists; uploading with --clobber."
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
@@ -452,14 +444,18 @@ jobs:
           REPO_FULL: ${{ github.repository }}
         run: |
           set -euo pipefail
-          while IFS=$'\t' read -r id version sha256; do
+          while IFS=$'\t' read -r id version sha256 deb; do
             [ -n "$id" ] || continue
+            # The nightly URL names the .deb asset itself: its
+            # SHA-256 is exactly the recorded digest, so
+            # one-URL downloaders verify unchanged. The .rpm
+            # asset rides the same release as <id>-<rpm>.
             python3 scripts/update-runners-json.py \
               --id "$id" --channel nightly \
               --version "$version" \
-              --url "https://github.com/${REPO_FULL}/releases/download/${RELEASE_TAG}/packages-${id}.tar.gz" \
+              --url "https://github.com/${REPO_FULL}/releases/download/${RELEASE_TAG}/${id}-${deb}" \
               --sha256 "$sha256"
-          done < <(jq -r '.[] | [.id, .version, .sha256] | @tsv' "$RUNNER_TEMP/built.json")
+          done < <(jq -r '.[] | [.id, .version, .sha256, .deb] | @tsv' "$RUNNER_TEMP/built.json")
 
       - name: "Publication gate (strict: every nightly populated)"
         if: steps.collect.outputs.has_built == 'true'
