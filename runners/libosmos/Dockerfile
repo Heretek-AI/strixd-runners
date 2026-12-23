@@ -53,7 +53,15 @@ RUN set -eu; \
 # host-only frontend osmos-api, which execs the child sitting next to
 # it at serving time -- both binaries ship in the Runner. No cmake:
 # upstream builds with GNU make + hipcc only.
+# Compat demotion (2026-12-23 nightly): current ROCm nightly
+# clang deprecates __hip_atomic_load and upstream HIPCC lines
+# build with -Werror, so kernels/port.h fails the build.
+# Demote only that deprecation to a warning on HIPCC lines
+# only (host cc1 does not know HIP warning groups); every
+# other -Werror check stays.
 RUN set -eu; \
+    sed -i '/HIPCC/s/-Werror/-Werror -Wno-error=hip-deprecated-builtins/g' \
+      /src/libosmos/Makefile; \
     make -C /src/libosmos -j"$(nproc)" \
       ROCM=/opt/strixd/rocm/current HIP_ARCH=gfx1151 serve api; \
     mkdir -p /opt/strixd/runners/libosmos/bin; \
