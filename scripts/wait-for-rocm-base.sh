@@ -49,6 +49,11 @@ die() {
   exit 1
 }
 
+die_usage() {
+  printf 'ERROR: %s\n' "$*" >&2
+  exit 2
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
   --tag)
@@ -92,12 +97,12 @@ done
   exit 2
 }
 [[ "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] ||
-  die "invalid OCI tag: $IMAGE_TAG"
+  die_usage "invalid OCI tag: $IMAGE_TAG"
 if ! [[ "$max_attempts" =~ ^[0-9]+$ ]] || [ "$max_attempts" -lt 1 ]; then
-  die "--max-attempts must be a positive integer: $max_attempts"
+  die_usage "--max-attempts must be a positive integer: $max_attempts"
 fi
 [[ "$interval_secs" =~ ^[0-9]+$ ]] ||
-  die "--interval-secs must be a non-negative integer: $interval_secs"
+  die_usage "--interval-secs must be a non-negative integer: $interval_secs"
 command -v "$CONTAINER_ENGINE" >/dev/null 2>&1 ||
   die "container engine not found: $CONTAINER_ENGINE (need docker or podman, or set CONTAINER_ENGINE)"
 

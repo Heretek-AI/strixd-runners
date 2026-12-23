@@ -42,6 +42,11 @@ def make_fake_docker(directory: Path, succeed_on: int) -> dict[str, str]:
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
     env = dict(os.environ)
     env["PATH"] = f"{directory}:{env['PATH']}"
+    # Isolate from ambient container/registry overrides so the
+    # fake docker below is authoritative.
+    env["CONTAINER_ENGINE"] = "docker"
+    env.pop("IMAGE_TAG", None)
+    env.pop("IMAGE", None)
     return env
 
 
@@ -96,7 +101,9 @@ class WaitForRocmBaseTests(unittest.TestCase):
             result = run_wait(
                 env, "--tag", "bad tag!", "--max-attempts", "1", "--interval-secs", "0"
             )
-            self.assertEqual(result.returncode, 1)
+            # Validation errors are usage errors (exit 2); only
+            # attempt exhaustion (timeout) exits 1.
+            self.assertEqual(result.returncode, 2)
             self.assertIn("invalid OCI tag", result.stderr)
             calls = (Path(tmp) / "calls").read_text(encoding="utf-8")
             self.assertEqual(calls, "0")

@@ -229,6 +229,10 @@ jobs:
             rocm_version_for_wait="${ROCM_VERSION_MATRIX:-}"
             if [ -z "$rocm_version_for_wait" ]; then
               rocm_version_for_wait="$(./scripts/resolve-rocm-nightly.sh gfx1151 | jq -r '.version // empty')"
+              # Pin the fallback for build.sh below: without this,
+              # build.sh would re-resolve and could select a newer
+              # (unpublished) tag than the one this gate waited on.
+              ROCM_VERSION_MATRIX="$rocm_version_for_wait"
             fi
             [ -n "$rocm_version_for_wait" ] || { echo "ERROR: cannot determine ROCm version for base-tag wait (${TARGET_ID})" >&2; exit 1; }
             rocm_tag_for_wait="$(printf '%s' "$rocm_version_for_wait" | sed -E 's/[^A-Za-z0-9._-]+/-/g' | cut -c1-128)"
