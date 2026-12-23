@@ -135,6 +135,14 @@ class WaitForRocmBaseTests(unittest.TestCase):
         ]
         self.assertTrue(dispatch_lines, "expected engine build.sh dispatch")
         self.assertLess(wait_lines[0], dispatch_lines[0])
+        # Single-resolution guard: the changes job stamps one
+        # resolved ROCm version onto null-version matrix entries
+        # so the base leg and every engine leg agree on the tag.
+        workflow_text = "\n".join(lines)
+        self.assertIn(
+            'map(if .configuration == "rocm-gfx1151" and .rocm_version == null',
+            workflow_text,
+        )
 
 
 if __name__ == "__main__":
