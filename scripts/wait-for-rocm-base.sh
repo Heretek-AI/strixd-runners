@@ -93,8 +93,9 @@ done
 }
 [[ "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] ||
   die "invalid OCI tag: $IMAGE_TAG"
-[[ "$max_attempts" =~ ^[0-9]+$ ]] && [ "$max_attempts" -ge 1 ] ||
+if ! [[ "$max_attempts" =~ ^[0-9]+$ ]] || [ "$max_attempts" -lt 1 ]; then
   die "--max-attempts must be a positive integer: $max_attempts"
+fi
 [[ "$interval_secs" =~ ^[0-9]+$ ]] ||
   die "--interval-secs must be a non-negative integer: $interval_secs"
 command -v "$CONTAINER_ENGINE" >/dev/null 2>&1 ||
