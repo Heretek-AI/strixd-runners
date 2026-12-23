@@ -1041,6 +1041,19 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
 
 ## R6 — nightly orchestrator, channel convention, and gate schema (2026-12-21)
 
+- **Base-tag race fix (2026-12-23, issue #6):** the single matrix
+  job ran the `rocm-nightly-gfx1151` leg in parallel with every
+  `rocm-gfx1151` engine leg, but engine Dockerfiles layer on the
+  same-day tag (`ghcr.io/heretek-ai/strixd-rocm-nightly-gfx1151:<rocm-version>`)
+  that only the base leg pushes — so all engine legs died at
+  FROM resolution (nightly red 2026-12-21/22/23, channels all
+  `null`). Engine legs now gate on `scripts/wait-for-rocm-base.sh`
+  before dispatch: poll `manifest inspect` for the tag (120×60s
+  when the base leg is in this run's matrix — the base leg took
+  ~20 min on 2026-12-23; first probe succeeds immediately on
+  reruns), probe once and fail fast when it is not. Job graph
+  and publish gating are unchanged.
+
 - Channel shape (prevailing, supersedes the R1-note suggestion to
   write `sha`/`tag` keys): the sibling `strixd-core` contract
   (`../strixd/crates/strixd-core/src/lib.rs`, re-verified this

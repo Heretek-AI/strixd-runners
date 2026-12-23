@@ -25,6 +25,10 @@ name: Nightly build
 # build); runners.json carries no vulkan entries for them (S-14).
 # Any hard build failure fails the matrix leg and blocks publish
 # (needs: build), so a partial release is never published.
+# Synchronization: the ROCm base leg and the rocm-gfx1151 engine
+# legs share one parallel matrix, but engine Dockerfiles layer on
+# the same-day base tag the base leg pushes — engine legs first
+# gate on scripts/wait-for-rocm-base.sh (issue #6 race fix).
 
 on:
   schedule:
@@ -197,6 +201,7 @@ jobs:
       - name: Dispatch engine build
         env:
           GH_TOKEN: ${{ github.token }}
+          MATRIX_JSON: ${{ needs.changes.outputs.matrix }}
         run: |
           set -euo pipefail
           out_dir="$RUNNER_TEMP/dist"
@@ -211,6 +216,28 @@ jobs:
             fi
             ./scripts/build-rocm-base.sh --push --output-dir "$out_dir"
             exit 0
+          fi
+
+          # ROCm race gate (issue #6): engine legs run in parallel
+          # with the rocm-nightly-gfx1151 leg, but layer on the
+          # same-day base tag that leg pushes. Wait for the tag to
+          # become visible before dispatching build.sh (which would
+          # otherwise die at FROM resolution). When the base leg is
+          # not part of this run's matrix, probe once and fail fast
+          # (a rerun with force_all includes the base leg).
+          if [ "$CONFIGURATION" = "rocm-gfx1151" ]; then
+            rocm_version_for_wait="${ROCM_VERSION_MATRIX:-}"
+            if [ -z "$rocm_version_for_wait" ]; then
+              rocm_version_for_wait="$(./scripts/resolve-rocm-nightly.sh gfx1151 | jq -r '.version // empty')"
+            fi
+            [ -n "$rocm_version_for_wait" ] || { echo "ERROR: cannot determine ROCm version for base-tag wait (${TARGET_ID})" >&2; exit 1; }
+            rocm_tag_for_wait="$(printf '%s' "$rocm_version_for_wait" | sed -E 's/[^A-Za-z0-9._-]+/-/g' | cut -c1-128)"
+            if printf '%s' "$MATRIX_JSON" | jq -e 'map(.id) | index("rocm-nightly-gfx1151")' >/dev/null; then
+              wait_attempts=120
+            else
+              wait_attempts=1
+            fi
+            ./scripts/wait-for-rocm-base.sh --tag "$rocm_tag_for_wait" --max-attempts "$wait_attempts" --interval-secs 60
           fi
 
           # Engine runners: upstream ref = latest tag if any, else HEAD sha.
