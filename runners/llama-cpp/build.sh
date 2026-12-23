@@ -496,7 +496,15 @@ if [ "$skip_oci" = false ]; then
     resolve_ref="${UPSTREAM_REF:-HEAD}"
     api_url="$api_base/repos/$UPSTREAM_REPO/commits/$resolve_ref"
     log "Resolving upstream commit: $UPSTREAM_REPO@$resolve_ref"
-    if ! commit_resp="$(timeout 30 curl --proto '=https' --proto-redir '=https' --max-time 30 -fsSL -H 'Accept: application/vnd.github+json' "$api_url")"; then
+    # Optional bearer auth: unauthenticated calls share the
+    # caller IP's rate budget and 403 under CI parallelism
+    # (observed on the 2026-12-23 nightly). CI passes GH_TOKEN.
+    auth_args=()
+    api_token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+    if [ -n "$api_token" ]; then
+      auth_args+=(-H "Authorization: Bearer $api_token")
+    fi
+    if ! commit_resp="$(timeout 30 curl --proto '=https' --proto-redir '=https' --max-time 30 -fsSL -H 'Accept: application/vnd.github+json' "${auth_args[@]}" "$api_url")"; then
       die "could not resolve upstream commit for $UPSTREAM_REPO@$resolve_ref ($api_url)"
     fi
     resolved_commit="$(printf '%s' "$commit_resp" | jq -r '.sha // empty')"
