@@ -111,11 +111,30 @@ class WaitForRocmBaseTests(unittest.TestCase):
     def test_workflow_gates_engine_legs_on_the_wait(self) -> None:
         # Wiring guard: the nightly workflow must invoke the gate
         # for rocm-gfx1151 engine legs (the regression was engine
-        # legs dispatching straight into a missing base tag).
-        workflow = (
-            REPO_ROOT / ".github" / "workflows" / "nightly-build.yml"
-        ).read_text(encoding="utf-8")
-        self.assertIn("wait-for-rocm-base.sh", workflow)
+        # legs dispatching straight into a missing base tag). The
+        # check requires an executable invocation line (not just a
+        # mention in a comment) before the first build.sh dispatch.
+        lines = (
+            (REPO_ROOT / ".github" / "workflows" / "nightly-build.yml")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        )
+        wait_lines = [
+            index
+            for index, line in enumerate(lines)
+            if line.strip().startswith("./scripts/wait-for-rocm-base.sh")
+        ]
+        self.assertTrue(
+            wait_lines,
+            "nightly-build.yml must invoke ./scripts/wait-for-rocm-base.sh",
+        )
+        dispatch_lines = [
+            index
+            for index, line in enumerate(lines)
+            if '"$RECIPE_DIR/build.sh"' in line
+        ]
+        self.assertTrue(dispatch_lines, "expected engine build.sh dispatch")
+        self.assertLess(wait_lines[0], dispatch_lines[0])
 
 
 if __name__ == "__main__":
