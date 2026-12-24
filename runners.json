@@ -21,9 +21,9 @@
       "recipe_dir": "runners/libosmos",
       "channels": {
         "nightly": {
-          "version": "v0.37.0",
-          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261224-51567206058/libosmos-rocm-gfx1151-strixd-runner-libosmos_0.37.0_amd64.deb",
-          "sha256": "abebb7c9eaad913c495d8a4c42b203332ba2ae668cb8660817cd351a20f16cc4"
+          "version": "v0.37.1",
+          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261224-51677627748/libosmos-rocm-gfx1151-strixd-runner-libosmos_0.37.1_amd64.deb",
+          "sha256": "ccdebb4f9b411300db21404245fb6a81472162450ff57b2b92aaad7b0c15b9df"
         },
         "verified": null
       }
@@ -92,6 +92,21 @@
           "version": "v1.2.0",
           "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261224-51567206058/llama-cpp-vulkan-strixd-runner-llama-cpp_1.2.0_amd64.deb",
           "sha256": "09428d80eef1a389cc29e454a9ee7bc9ed7713422acfca183d4cd4c3aad792e7"
+        },
+        "verified": null
+      }
+    },
+    {
+      "id": "gufo-rocm-gfx1151",
+      "engine": "gufo",
+      "upstream_repo": "gufo-org/gufo",
+      "configuration": "rocm-gfx1151",
+      "recipe_dir": "runners/gufo",
+      "channels": {
+        "nightly": {
+          "version": "v0.45.0",
+          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261224-51677627748/gufo-rocm-gfx1151-strixd-runner-gufo_0.45.0_amd64.deb",
+          "sha256": "bcf1e081fa1d745fc31953d74ff4dd054e24b8af35526fa20b96432fd2c0476b"
         },
         "verified": null
       }
