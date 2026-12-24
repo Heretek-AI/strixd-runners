@@ -19,6 +19,19 @@ Checks (exit 1 on any failure):
   * ``url`` (when present) is a valid https URL and, when the nightly
     entry carries one, equals it
 
+Evidence requirements for ``result == "pass"`` (S-38):
+  * ``outcome == "ok"``
+  * ``runner_image_digest`` present, 64 lowercase hex, and equal
+    to the gated ``sha256``
+  * ``lane`` and ``device`` present (non-empty strings)
+  * ``correctness`` block present: object with ``prompt``
+    (non-empty string), ``passed`` (``true``), ``budget_tokens``
+    (positive int)
+  * ``workload`` echo present (object)
+  * ``evaluated_at`` present, RFC 3339 with offset, within the
+    freshness window (default 24h; ``--max-age-hours``, 0 = off)
+    and not more than 5 minutes in the future
+
 Usage:
   validate-gate-report.py --id <runner-id> --report <gate-report.json>
       [--runners-json runners.json]
@@ -125,9 +138,9 @@ def _load_json_object(path: Path, label: str, display_path: str) -> dict:
     return value
 
 
-def _validate_evaluated_at(report: dict) -> None:
+def _parse_evaluated_at(report: dict) -> datetime.datetime | None:
     if "evaluated_at" not in report or report["evaluated_at"] is None:
-        return
+        return None
     evaluated_at = report["evaluated_at"]
     if not isinstance(evaluated_at, str):
         raise fail("gate report evaluated_at must be a string when present")
@@ -147,6 +160,11 @@ def _validate_evaluated_at(report: dict) -> None:
         raise fail(
             "gate report evaluated_at must carry a UTC offset (RFC 3339) when present"
         )
+    return parsed
+
+
+def _validate_evaluated_at(report: dict) -> None:
+    _parse_evaluated_at(report)
 
 
 def _validate_optional_fields(report: dict) -> None:
@@ -174,6 +192,64 @@ def _validate_optional_fields(report: dict) -> None:
         raise fail("gate report metrics must be an object when present")
 
 
+def _validate_evidence(report: dict, max_age_hours: float, now_raw: str | None) -> None:
+    # S-38: a pass without correctness evidence must not promote.
+    if report.get("outcome") != "ok":
+        raise fail(
+            "gate report outcome must be 'ok' for promotion "
+            f"(got {report.get('outcome')!r})"
+        )
+    digest = report.get("runner_image_digest")
+    if not isinstance(digest, str) or not SHA256_RE.match(digest):
+        raise fail("gate report runner_image_digest must be 64 lowercase hex characters")
+    if digest != report.get("sha256"):
+        raise fail(
+            "gate report runner_image_digest does not equal the gated sha256; "
+            "evidence bound to a different artifact is refused"
+        )
+    for field in ("lane", "device"):
+        value = report.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise fail(f"gate report {field} must be a non-empty string for promotion")
+    workload = report.get("workload")
+    if not isinstance(workload, dict):
+        raise fail("gate report workload echo (object) is required for promotion")
+    correctness = report.get("correctness")
+    if not isinstance(correctness, dict):
+        raise fail("gate report correctness block (object) is required for promotion")
+    prompt = correctness.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise fail("gate report correctness.prompt must be a non-empty string")
+    if correctness.get("passed") is not True:
+        raise fail("gate report correctness.passed must be true for promotion")
+    budget = correctness.get("budget_tokens")
+    if not isinstance(budget, int) or isinstance(budget, bool) or budget <= 0:
+        raise fail("gate report correctness.budget_tokens must be a positive integer")
+    parsed = _parse_evaluated_at(report)
+    if parsed is None:
+        raise fail("gate report evaluated_at is required for promotion (freshness)")
+    if max_age_hours and max_age_hours > 0:
+        if now_raw:
+            candidate = now_raw.strip()
+            if candidate.endswith(("Z", "z")):
+                candidate = candidate[:-1] + "+00:00"
+            try:
+                now = datetime.datetime.fromisoformat(candidate)
+            except ValueError:
+                raise fail("--now must be an RFC 3339 timestamp")
+            if now.tzinfo is None:
+                raise fail("--now must carry a UTC offset (RFC 3339)")
+        else:
+            now = datetime.datetime.now(datetime.timezone.utc)
+        age = now - parsed
+        if age < datetime.timedelta(minutes=-5):
+            raise fail("gate report evaluated_at is more than 5m in the future (skew)")
+        if age > datetime.timedelta(hours=max_age_hours):
+            raise fail(
+                f"gate report evaluated_at is stale (age {age} exceeds {max_age_hours}h)"
+            )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Validate a strixd verified-gate report against runners.json."
@@ -182,6 +258,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", default=os.environ.get("GATE_REPORT", ""))
     parser.add_argument(
         "--runners-json", default=os.environ.get("RUNNERS_JSON", "runners.json")
+    )
+    parser.add_argument(
+        "--max-age-hours",
+        type=float,
+        default=24.0,
+        help="freshness window for evaluated_at in hours (0 disables)",
+    )
+    parser.add_argument(
+        "--now",
+        default=None,
+        help="RFC 3339 override of 'now' for freshness checks (tests)",
     )
     args = parser.parse_args(argv)
 
@@ -222,6 +309,8 @@ def main(argv: list[str] | None = None) -> int:
         raise fail(f'gate report result must be "pass" or "fail": {result!r}')
     if result != "pass":
         raise fail('gate report result is not "pass"; refusing to promote')
+
+    _validate_evidence(report, args.max_age_hours, args.now)
 
     sha256 = report.get("sha256")
     if not isinstance(sha256, str) or not SHA256_RE.match(sha256):
