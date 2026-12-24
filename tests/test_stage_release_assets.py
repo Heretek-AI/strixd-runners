@@ -73,6 +73,32 @@ class StageReleaseAssetsTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("exactly one .deb", result.stderr)
 
+    def test_oversize_asset_is_refused_before_upload(self) -> None:
+        # A single package at/over the 2 GiB GitHub cap (the ROCm
+        # base gzip packages, run 51466974457) must fail staging
+        # with a named asset, not mid-upload with HTTP 422.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pkg = root / "pkgs" / "packages-rocm-nightly-gfx1151"
+            pkg.mkdir(parents=True)
+            deb = pkg / "strixd-rocm-nightly-gfx1151.deb"
+            with open(deb, "wb") as fh:
+                fh.truncate(2147483648)
+            result = run_stage(root / "pkgs", root / "out")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("2 GiB", result.stderr)
+            self.assertIn("strixd-rocm-nightly-gfx1151.deb", result.stderr)
+            self.assertFalse((root / "out" / deb.name).exists())
+
+    def test_rocm_base_packages_use_zstd_payloads(self) -> None:
+        # The gzip ROCm pair was ~2.43 GB each (over the cap);
+        # zstd measures ~1.42 GB deb / ~1.52 GB rpm. Guard the
+        # config so a future edit cannot silently regress it.
+        config = (
+            REPO_ROOT / "runners" / "rocm-nightly-gfx1151" / "nfpm.yaml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("compression: zstd", config)
+
     def test_nightly_workflow_uses_the_script_and_urls_the_deb(self) -> None:
         workflow = (
             REPO_ROOT / ".github" / "workflows" / "nightly-build.yml"

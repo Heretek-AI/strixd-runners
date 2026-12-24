@@ -11,6 +11,18 @@ description: |
 homepage: "https://github.com/Heretek-AI/strixd-runners"
 license: "MIT"
 
+# zstd payloads: the gzip ROCm packages were ~2.43 GB each, over
+# GitHub's <2 GiB release-asset cap (nightly run 51466974457 died
+# at publish with HTTP 422 even with per-package assets). zstd
+# measures ~1.42 GB (deb) / ~1.52 GB (rpm) on the 10.4 nightly
+# tree. Stage-time guard in scripts/stage-release-assets.sh
+# refuses anything at/over the cap before upload.
+deb:
+  compression: zstd
+
+rpm:
+  compression: zstd
+
 contents:
   - src: ./build/rocm-rootfs/
     dst: /opt/strixd/rocm/${ROCM_VERSION}
