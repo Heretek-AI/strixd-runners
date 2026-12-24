@@ -1749,14 +1749,33 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   null channel or change without a signature bundle minted by the
   trusted main workflow (the strict publication gate refuses a
   mixed null/populated set, and CI verifies the tracked bundle), so
-  gufo is staged in `scripts/onboarding-runners.json`. The change
+  gufo was staged in `scripts/onboarding-runners.json`. The change
   matrix union-builds onboarding entries not yet in `runners.json`;
   the nightly publish job admits each built onboarding target
   (`scripts/admit-onboarding-runners.py`) before populating nightly,
   so the strict gate sees a complete manifest, signs the catalog, and
-  lands the registry PR. `gufo-rocm-gfx1151` enters `runners.json` with
-  its first populated nightly triple from that green dispatch (the
-  onboarding entry is removed once admitted). Local checks:
+  lands the registry PR. Local checks:
   `check-runners-consistency.py` passes, `shellcheck` clean, Python
   tests 108 passed, `check-upstream-changes.sh` includes the onboarding
   target in its matrix.
+- **CI verification (nightly runs 51670139087 + 51677627748, 2026-12-24):**
+  run 51670139087 built both gufo (via onboarding) and libosmos green,
+  then exposed two publish-step issues fixed in PR #53: the admission
+  step passed `$RUNNER_TEMP/built.json` (outside the workspace) to
+  `admit-onboarding-runners.py`, which enforces workspace-contained
+  paths, and the Pages job's `upload-pages-artifact@v3` internally used
+  an unpinned `actions/upload-artifact@v4` tag rejected under the org
+  `sha_pinning_required` policy (re-pinned to v4.0.0; Pages enabled
+  with workflow build type). Run 51677627748 then went green through
+  both builds, release publication `nightly-20261224-51677627748`,
+  `runners.json` admission/signing/verification, and Pages deployment
+  (APT `InRelease`/`Release`/`Packages.gz` and RPM `repomd.xml` return
+  200 at `https://heretek-ai.github.io/strixd-runners/`). The publish
+  job's only failure was the expected loud manual-landing path (no
+  `APP_ID`/`APP_PRIVATE_KEY` yet); the pushed branch landed as PR #54,
+  restoring `gufo-rocm-gfx1151` with populated nightly `v0.45.0`
+  (sha256 `bcf1e081…`, signed `runners.json.bundle` updated) and
+  advancing libosmos to `v0.37.1`. `scripts/onboarding-runners.json`
+  is now empty (gufo admitted); re-add an onboarding entry only for a
+  future runner that cannot enter `runners.json` before its first
+  green build.
