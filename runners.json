@@ -4,7 +4,11 @@
     "target": "gfx1151",
     "source_index": "https://nightly.repo.amd.com/rocm/core/tarball/",
     "channels": {
-      "nightly": null,
+      "nightly": {
+        "version": "10.4.0a20261224",
+        "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261224-51567206058/rocm-nightly-gfx1151-strixd-rocm-nightly-gfx1151_10.4.0a20261224_amd64.deb",
+        "sha256": "8659f5ae5317b26c272302e9c677b2cc62d242f21bcf354b4bc835b59d507cef"
+      },
       "verified": null
     }
   },
@@ -16,7 +20,11 @@
       "configuration": "rocm-gfx1151",
       "recipe_dir": "runners/libosmos",
       "channels": {
-        "nightly": null,
+        "nightly": {
+          "version": "v0.37.0",
+          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261224-51567206058/libosmos-rocm-gfx1151-strixd-runner-libosmos_0.37.0_amd64.deb",
+          "sha256": "abebb7c9eaad913c495d8a4c42b203332ba2ae668cb8660817cd351a20f16cc4"
+        },
         "verified": null
       }
     },
@@ -27,7 +35,11 @@
       "configuration": "rocm-gfx1151",
       "recipe_dir": "runners/project-maya",
       "channels": {
-        "nightly": null,
+        "nightly": {
+          "version": "v1.2.39",
+          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261224-51567206058/project-maya-rocm-gfx1151-strixd-runner-project-maya_1.2.39_amd64.deb",
+          "sha256": "1d21d8842b02d7be53c1a63edbee6cd2218ab93cb88413254fbd38fcec845080"
+        },
         "verified": null
       }
     },
@@ -38,7 +50,11 @@
       "configuration": "rocm-gfx1151",
       "recipe_dir": "runners/crucible-strix-halo",
       "channels": {
-        "nightly": null,
+        "nightly": {
+          "version": "v0.57.0",
+          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261224-51567206058/crucible-strix-halo-rocm-gfx1151-strixd-runner-crucible-strix-halo_0.57.0_amd64.deb",
+          "sha256": "fdf693da3d51adef7e409c7264ebff700c8ce9fb77dbea829997c4efc6cbf746"
+        },
         "verified": null
       }
     },
@@ -53,7 +69,11 @@
         "min_build": null
       },
       "channels": {
-        "nightly": null,
+        "nightly": {
+          "version": "v1.2.0",
+          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261224-51567206058/llama-cpp-rocm-gfx1151-strixd-runner-llama-cpp_1.2.0_amd64.deb",
+          "sha256": "cac5a1761a0ea288c2157c15a8510c0473d1c8a3a6f10a140976644e54e273fe"
+        },
         "verified": null
       }
     },
@@ -68,7 +88,11 @@
         "min_build": null
       },
       "channels": {
-        "nightly": null,
+        "nightly": {
+          "version": "v1.2.0",
+          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261224-51567206058/llama-cpp-vulkan-strixd-runner-llama-cpp_1.2.0_amd64.deb",
+          "sha256": "09428d80eef1a389cc29e454a9ee7bc9ed7713422acfca183d4cd4c3aad792e7"
+        },
         "verified": null
       }
     }
