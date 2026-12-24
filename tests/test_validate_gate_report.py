@@ -209,6 +209,25 @@ class ValidateGateReportTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("stale", result.stderr)
 
+    def test_future_skew_refused_even_when_staleness_disabled(self) -> None:
+        # --max-age-hours 0 disables only the age window; a
+        # report from the future is still a skew refusal.
+        result = self.run_validator(
+            good_report(evaluated_at="2026-12-21T08:00:00Z"),
+            extra_args=["--max-age-hours", "0"],
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("future", result.stderr)
+
+    def test_invalid_max_age_refused(self) -> None:
+        for value in ("-1", "nan", "inf"):
+            with self.subTest(value=value):
+                result = self.run_validator(
+                    good_report(), extra_args=["--max-age-hours", value]
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("--max-age-hours", result.stderr)
+
     def test_future_evaluated_at_refused(self) -> None:
         result = self.run_validator(
             good_report(evaluated_at="2026-12-21T07:00:00Z"),

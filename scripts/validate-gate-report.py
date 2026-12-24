@@ -45,6 +45,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import math
 import os
 import re
 import sys
@@ -201,7 +202,9 @@ def _validate_evidence(report: dict, max_age_hours: float, now_raw: str | None) 
         )
     digest = report.get("runner_image_digest")
     if not isinstance(digest, str) or not SHA256_RE.match(digest):
-        raise fail("gate report runner_image_digest must be 64 lowercase hex characters")
+        raise fail(
+            "gate report runner_image_digest must be 64 lowercase hex characters"
+        )
     if digest != report.get("sha256"):
         raise fail(
             "gate report runner_image_digest does not equal the gated sha256; "
@@ -228,26 +231,27 @@ def _validate_evidence(report: dict, max_age_hours: float, now_raw: str | None) 
     parsed = _parse_evaluated_at(report)
     if parsed is None:
         raise fail("gate report evaluated_at is required for promotion (freshness)")
-    if max_age_hours and max_age_hours > 0:
-        if now_raw:
-            candidate = now_raw.strip()
-            if candidate.endswith(("Z", "z")):
-                candidate = candidate[:-1] + "+00:00"
-            try:
-                now = datetime.datetime.fromisoformat(candidate)
-            except ValueError:
-                raise fail("--now must be an RFC 3339 timestamp")
-            if now.tzinfo is None:
-                raise fail("--now must carry a UTC offset (RFC 3339)")
-        else:
-            now = datetime.datetime.now(datetime.timezone.utc)
-        age = now - parsed
-        if age < datetime.timedelta(minutes=-5):
-            raise fail("gate report evaluated_at is more than 5m in the future (skew)")
-        if age > datetime.timedelta(hours=max_age_hours):
-            raise fail(
-                f"gate report evaluated_at is stale (age {age} exceeds {max_age_hours}h)"
-            )
+    # Future-skew is always enforced; only the staleness window
+    # can be opted out of with --max-age-hours 0.
+    if now_raw:
+        candidate = now_raw.strip()
+        if candidate.endswith(("Z", "z")):
+            candidate = candidate[:-1] + "+00:00"
+        try:
+            now = datetime.datetime.fromisoformat(candidate)
+        except ValueError:
+            raise fail("--now must be an RFC 3339 timestamp")
+        if now.tzinfo is None:
+            raise fail("--now must carry a UTC offset (RFC 3339)")
+    else:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    age = now - parsed
+    if age < datetime.timedelta(minutes=-5):
+        raise fail("gate report evaluated_at is more than 5m in the future (skew)")
+    if max_age_hours > 0 and age > datetime.timedelta(hours=max_age_hours):
+        raise fail(
+            f"gate report evaluated_at is stale (age {age} exceeds {max_age_hours}h)"
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -272,6 +276,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if not math.isfinite(args.max_age_hours) or args.max_age_hours < 0:
+        raise fail(
+            "--max-age-hours must be a finite, non-negative number (0 disables staleness)"
+        )
     if not args.id:
         raise fail("--id (or RUNNER_ID) is required")
     if not args.report:
@@ -310,8 +318,6 @@ def main(argv: list[str] | None = None) -> int:
     if result != "pass":
         raise fail('gate report result is not "pass"; refusing to promote')
 
-    _validate_evidence(report, args.max_age_hours, args.now)
-
     sha256 = report.get("sha256")
     if not isinstance(sha256, str) or not SHA256_RE.match(sha256):
         raise fail("gate report sha256 must be 64 lowercase hex characters")
@@ -342,6 +348,11 @@ def main(argv: list[str] | None = None) -> int:
         and nightly.get("url") != report["url"]
     ):
         raise fail("gate report url does not equal the current nightly url")
+
+    # Evidence enforcement runs after the nightly identity checks
+    # so sha/version/url refusals stay reachable (and reported
+    # as such) regardless of evidence contents.
+    _validate_evidence(report, args.max_age_hours, args.now)
 
     print(
         json.dumps(
