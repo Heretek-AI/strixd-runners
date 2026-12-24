@@ -18,8 +18,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# A direct engine push outside the helper definition itself.
-DIRECT_PUSH_RE = re.compile(r'"\$ENGINE"\s+push\s')
+# A direct engine push outside the helper definition itself:
+# quoted/unquoted $ENGINE, ${ENGINE}, and the literal engine
+# names docker/podman are all equivalent spellings.
+DIRECT_PUSH_RE = re.compile(r'(?:"?\$?\{?ENGINE\}?"?|\bdocker\b|\bpodman\b)\s+push\s')
 
 
 class PushRetryTests(unittest.TestCase):
@@ -45,6 +47,21 @@ class PushRetryTests(unittest.TestCase):
                     "direct $ENGINE push outside push_image helper",
                 )
                 self.assertIn("push_image ", text[helper_end:])
+
+    def test_direct_push_spellings_are_detected(self) -> None:
+        # Every equivalent direct-push spelling must be caught
+        # outside the helper (the helper body itself is exempt
+        # because the guard strips it before searching).
+        spellings = [
+            '"$ENGINE" push "$IMAGE:$IMAGE_TAG"',
+            "$ENGINE push img",
+            '"${ENGINE}" push img',
+            "docker push img",
+            "podman push img",
+        ]
+        for spelling in spellings:
+            with self.subTest(spelling=spelling):
+                self.assertIsNotNone(DIRECT_PUSH_RE.search(spelling))
 
     def test_helper_retries_three_times_with_backoff(self) -> None:
         for script in self._scripts():
