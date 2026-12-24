@@ -55,6 +55,34 @@ class LandingWiringTests(unittest.TestCase):
         self.assertIn("Seed unchanged packages from latest release", text)
         self.assertIn("gh release download", text)
 
+    def test_pages_upload_action_pins_nested_upload_artifact(self) -> None:
+        # Regression (2026-12-24 run 51670139087): upload-pages-artifact v3
+        # referenced actions/upload-artifact@v4 (a tag), rejected by the
+        # org's sha_pinning_required policy at job setup. v4.0.0 pins
+        # the nested upload to the allowlisted full SHA.
+        text = (WORKFLOWS / "nightly-build.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0",
+            text,
+        )
+        self.assertNotIn(
+            "actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa",
+            text,
+        )
+
+    def test_admit_onboarding_uses_workspace_contained_built_file(self) -> None:
+        # Regression: admit-onboarding-runners.py enforces workspace-
+        # contained paths; passing $RUNNER_TEMP/built.json directly failed
+        # the publish job before any signing/landing.
+        text = (WORKFLOWS / "nightly-build.yml").read_text(encoding="utf-8")
+        block = text.split("Update runners.json nightly channels", 1)[1].split(
+            "Publication gate (strict", 1
+        )[0]
+        self.assertIn('cp "$RUNNER_TEMP/built.json" .built-targets.json', block)
+        self.assertIn("--built .built-targets.json", block)
+        self.assertNotIn('--built "$RUNNER_TEMP/built.json"', block)
+        self.assertIn("trap 'rm -f .built-targets.json' EXIT", block)
+
     def test_landing_script_requires_app_token(self) -> None:
         script = (REPO_ROOT / "scripts" / "land-registry-change.sh").read_text(
             encoding="utf-8"

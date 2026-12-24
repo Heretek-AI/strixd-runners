@@ -454,8 +454,14 @@ jobs:
           # admitted here before the nightly update: metadata is
           # copied, channels start null, then the loop below populates
           # nightly; the strict gate then sees a complete manifest.
+          # The admission script enforces workspace-contained input
+          # paths, so copy the runner-temp built list into the
+          # checkout (and remove it on exit; it must never be
+          # committed).
+          cp "$RUNNER_TEMP/built.json" .built-targets.json
+          trap 'rm -f .built-targets.json' EXIT
           python3 scripts/admit-onboarding-runners.py \
-            --built "$RUNNER_TEMP/built.json" \
+            --built .built-targets.json \
             --onboarding scripts/onboarding-runners.json
           while IFS=$'\t' read -r id version sha256 deb; do
             [ -n "$id" ] || continue
@@ -468,7 +474,7 @@ jobs:
               --version "$version" \
               --url "https://github.com/${REPO_FULL}/releases/download/${RELEASE_TAG}/${id}-${deb}" \
               --sha256 "$sha256"
-          done < <(jq -r '.[] | [.id, .version, .sha256, .deb] | @tsv' "$RUNNER_TEMP/built.json")
+          done < <(jq -r '.[] | [.id, .version, .sha256, .deb] | @tsv' .built-targets.json)
 
       - name: "Publication gate (strict: every nightly populated)"
         if: steps.collect.outputs.has_built == 'true'
@@ -625,7 +631,10 @@ jobs:
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        # v4.0.0 pins its nested upload-artifact to the allowlisted
+        # full SHA; v3 referenced actions/upload-artifact@v4 (tag),
+        # which the org sha_pinning_required policy rejects.
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
         with:
           path: ${{ runner.temp }}/pages
 
