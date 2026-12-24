@@ -44,17 +44,6 @@
       }
     },
     {
-      "id": "gufo-rocm-gfx1151",
-      "engine": "gufo",
-      "upstream_repo": "gufo-org/gufo",
-      "configuration": "rocm-gfx1151",
-      "recipe_dir": "runners/gufo",
-      "channels": {
-        "nightly": null,
-        "verified": null
-      }
-    },
-    {
       "id": "crucible-strix-halo-rocm-gfx1151",
       "engine": "crucible-strix-halo",
       "upstream_repo": "jaedync/crucible-strix-halo",

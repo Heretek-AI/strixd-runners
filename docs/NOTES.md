@@ -1741,8 +1741,18 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   `strixd-runner-gufo_0.0.0+spike_amd64.deb` (235 MB) and
   `strixd-runner-gufo-0.0.0+spike-1.x86_64.rpm` (237 MB). Full OCI
   image 15.8 GB (base 12.5 GB).
-- **Re-add status**: `gufo-rocm-gfx1151` restored to `runners.json`
-  (issue #34); `scripts/check-runners-consistency.py` passes (6
-  entries), `shellcheck runners/gufo/build.sh` clean, Python tests
-  105 passed. The nightly dispatch must still build green and populate
-  the `gufo-rocm-gfx1151` nightly channel.
+- **Registry onboarding (issue #34)**: `runners.json` cannot gain a
+  null channel or change without a signature bundle minted by the
+  trusted main workflow (the strict publication gate refuses a
+  mixed null/populated set, and CI verifies the tracked bundle), so
+  gufo is staged in `scripts/onboarding-runners.json`. The change
+  matrix union-builds onboarding entries not yet in `runners.json`;
+  the nightly publish job admits each built onboarding target
+  (`scripts/admit-onboarding-runners.py`) before populating nightly,
+  so the strict gate sees a complete manifest, signs the catalog, and
+  lands the registry PR. `gufo-rocm-gfx1151` enters `runners.json` with
+  its first populated nightly triple from that green dispatch (the
+  onboarding entry is removed once admitted). Local checks:
+  `check-runners-consistency.py` passes, `shellcheck` clean, Python
+  tests 108 passed, `check-upstream-changes.sh` includes the onboarding
+  target in its matrix.

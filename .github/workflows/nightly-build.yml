@@ -450,6 +450,13 @@ jobs:
           REPO_FULL: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Runners staged in scripts/onboarding-runners.json are
+          # admitted here before the nightly update: metadata is
+          # copied, channels start null, then the loop below populates
+          # nightly; the strict gate then sees a complete manifest.
+          python3 scripts/admit-onboarding-runners.py \
+            --built "$RUNNER_TEMP/built.json" \
+            --onboarding scripts/onboarding-runners.json
           while IFS=$'\t' read -r id version sha256 deb; do
             [ -n "$id" ] || continue
             # The nightly URL names the .deb asset itself: its

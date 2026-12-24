@@ -18,6 +18,10 @@
 #
 # Environment:
 #   RUNNERS_JSON          runners.json path (default: <repo>/runners.json)
+#   ONBOARDING_RUNNERS_JSON  pending onboarding entries (default:
+#                         <repo>/scripts/onboarding-runners.json) built
+#                         once before admission into runners.json; entries
+#                         whose id already exists in runners.json are skipped
 #   GITHUB_API_BASE       API base (default: https://api.github.com)
 #   GH_TOKEN/GITHUB_TOKEN optional bearer token for the GitHub API
 #   ROCM_ARCH             ROCm target arch (default: .rocm_base.target)
@@ -29,6 +33,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 RUNNERS_JSON="${RUNNERS_JSON:-$REPO_ROOT/runners.json}"
+ONBOARDING_RUNNERS_JSON="${ONBOARDING_RUNNERS_JSON:-$REPO_ROOT/scripts/onboarding-runners.json}"
 GITHUB_API_BASE="${GITHUB_API_BASE:-https://api.github.com}"
 RESOLVE_ROCM_SCRIPT="${RESOLVE_ROCM_SCRIPT:-$SCRIPT_DIR/resolve-rocm-nightly.sh}"
 
@@ -39,8 +44,8 @@ Usage: check-upstream-changes.sh [--help]
 Compares upstream HEAD/tag and the ROCm nightly against runners.json
 and prints a JSON array (GitHub Actions matrix) of changed targets.
 
-Environment: RUNNERS_JSON, GITHUB_API_BASE, GH_TOKEN/GITHUB_TOKEN,
-ROCM_ARCH, RESOLVE_ROCM_SCRIPT (see script header).
+Environment: RUNNERS_JSON, ONBOARDING_RUNNERS_JSON, GITHUB_API_BASE,
+GH_TOKEN/GITHUB_TOKEN, ROCM_ARCH, RESOLVE_ROCM_SCRIPT (see script header).
 EOF
 }
 
@@ -264,6 +269,45 @@ while [ "$i" -lt "$runner_count" ]; do
     emit_entry
   fi
   i=$((i + 1))
+done
+
+# --- Onboarding targets (not yet admitted to runners.json) ---
+# Built once before registry admission; publish admits them into
+# runners.json with the populated nightly triple and signs the catalog.
+onboarding_count=0
+if [ -f "$ONBOARDING_RUNNERS_JSON" ]; then
+  jq empty "$ONBOARDING_RUNNERS_JSON" 2>/dev/null || die "onboarding runners file is not valid JSON: $ONBOARDING_RUNNERS_JSON"
+  onboarding_count="$(jq -r 'if type == "array" then length else -1 end' "$ONBOARDING_RUNNERS_JSON")"
+  [ "$onboarding_count" -ge 0 ] || die "onboarding runners file must be a JSON array: $ONBOARDING_RUNNERS_JSON"
+fi
+i=0
+while [ "$i" -lt "$onboarding_count" ]; do
+  id="$(jq -r ".[$i].id // empty" "$ONBOARDING_RUNNERS_JSON")"
+  engine="$(jq -r ".[$i].engine // empty" "$ONBOARDING_RUNNERS_JSON")"
+  repo="$(jq -r ".[$i].upstream_repo // empty" "$ONBOARDING_RUNNERS_JSON")"
+  configuration="$(jq -r ".[$i].configuration // empty" "$ONBOARDING_RUNNERS_JSON")"
+  recipe_dir="$(jq -r ".[$i].recipe_dir // empty" "$ONBOARDING_RUNNERS_JSON")"
+  for field in id engine repo configuration recipe_dir; do
+    [ -n "${!field}" ] || die "onboarding entry [$i] is missing $field"
+  done
+  i=$((i + 1))
+  if jq -e --arg id "$id" '.runners | any(.id == $id)' "$RUNNERS_JSON" >/dev/null; then
+    continue
+  fi
+  fetch_upstream "$repo"
+  upstream_sha="${UPSTREAM_SHA[$repo]:-}"
+  upstream_tag="${UPSTREAM_TAG[$repo]:-}"
+  entry_id="$id"
+  entry_engine="$engine"
+  entry_upstream_repo="$(json_or_null "$repo")"
+  entry_configuration="$configuration"
+  entry_recipe_dir="$recipe_dir"
+  entry_upstream_sha="$(json_or_null "$upstream_sha")"
+  entry_upstream_tag="$(json_or_null "$upstream_tag")"
+  entry_rocm_version="$(json_or_null "$rocm_version")"
+  entry_rocm_url="$(json_or_null "$rocm_url")"
+  entry_rocm_filename="$(json_or_null "$rocm_filename")"
+  emit_entry
 done
 
 if [ -s "$matrix_tmp" ]; then
