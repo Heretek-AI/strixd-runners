@@ -1,9 +1,1 @@
-[
-  {
-    "id": "gufo-rocm-gfx1151",
-    "engine": "gufo",
-    "upstream_repo": "gufo-org/gufo",
-    "configuration": "rocm-gfx1151",
-    "recipe_dir": "runners/gufo"
-  }
-]
+[]
