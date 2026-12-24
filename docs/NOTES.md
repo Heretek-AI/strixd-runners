@@ -1675,3 +1675,10 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   from...") suppresses all Actions runs for that PR; bot
   authorship was a red herring (#44/#46/#47 all stalled on
   subjects containing the token).
+- **Correction (2026-12-24):** the ci-skip suppression scans
+  the full commit message (subject AND body) of PR commits —
+  #48 stalled because a non-head commit body mentioned the
+  token while documenting the fix; amending it out restored
+  runs. Never write the literal marker in any PR commit
+  message in this repo. Nightly channels populated on main
+  via PR #46 (run 51567206058); issues #5/#6 closed.
