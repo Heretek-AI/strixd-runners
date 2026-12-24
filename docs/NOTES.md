@@ -1630,3 +1630,26 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   helper: 3 attempts, 10s/20s backoff, die only after the
   third failure. Guarded by `tests/test_push_retry.py`
   (no direct `$ENGINE push` outside the helper).
+- **Protected-branch landing via GitHub App (2026-12-24, issue
+  #6):** run 51551867267 got all legs green and the release
+  published, then died at PR creation: "GitHub Actions is not
+  permitted to create or approve pull requests". Root causes
+  stack: (1) direct pushes to main are ruleset-rejected;
+  (2) org setting blocks Actions PR creation; (3) PRs whose
+  head commit is authored by the workflow token never trigger
+  required checks (hygiene never ran on PR #44), so
+  auto-merge stalls. Durable fix: `scripts/land-registry-change.sh`
+  lands via bot branch + PR + auto-merge as a GitHub App
+  (`actions/create-github-app-token`, SHA-pinned), used by both
+  nightly publish and promote-verified. **Requirement:** an
+  App with Contents+Pull-requests write installed on this repo;
+  set repo variable `APP_ID` + secret `APP_PRIVATE_KEY`. Until
+  provisioned the landing step fails loudly after pushing the
+  branch (manual PR steps printed) — releases still publish.
+  PR #44 (run 51551867267 branch) was opened manually; its
+  hygiene check never runs (bot-authored head), so it needs a
+  human-authored dummy commit or closure in favor of the next
+  nightly. Same change fixes two CodeRabbit findings on #44:
+  promote-verified no longer pushes to main directly, and the
+  Pages job seeds unchanged packages from the latest nightly
+  release so incremental builds retain them.
