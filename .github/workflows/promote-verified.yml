@@ -6,9 +6,10 @@ name: Promote to verified
 # strixd.verified-gate.v1 schema). Validation is strict: the report
 # must pass, and its sha256/version must EQUAL the current nightly
 # entry — promote exactly what was gated. The updater then copies
-# nightly -> verified exactly (same version/url/sha256) and the bot
-# commit lands on main (GITHUB_TOKEN pushes do not retrigger
-# workflows; [skip ci] is belt-and-braces).
+# nightly -> verified exactly (same version/url/sha256) and the
+# change lands on protected main via scripts/land-registry-change.sh
+# (bot branch + PR + auto-merge as a GitHub App; direct pushes are
+# ruleset-rejected and workflow-token PRs never run required checks).
 
 on:
   workflow_dispatch:
@@ -116,18 +117,21 @@ jobs:
           bash scripts/sign-runners-json.sh --keyless
           bash scripts/sign-runners-json.sh --verify --identity-regexp '^https://github[.]com/Heretek-AI/strixd-runners/[.]github/workflows/promote-verified[.]yml@refs/heads/main$'
 
-      - name: Commit runners.json to main
+      - name: Mint landing token (GitHub App, optional)
+        if: vars.APP_ID != ''
+        id: app-token
+        uses: actions/create-github-app-token@af35edadc00be37caa72ed9f3e6d5f7801bfdf09 # v1.11.7
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Land runners.json via protected-branch PR
         env:
           GH_TOKEN: ${{ github.token }}
-          RUNNER_ID: ${{ inputs.runner_id }}
-        run: |
-          set -euo pipefail
-          if [ -z "$(git status --porcelain -- runners.json runners.json.bundle)" ]; then
-            echo "::notice::runners.json and bundle unchanged (already verified at this digest); nothing to commit."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add runners.json runners.json.bundle
-          git commit --signoff -m "chore(runners): promote ${RUNNER_ID} to verified [skip ci]"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+          LANDING_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_TAG: ${{ inputs.runner_id }}
+          BRANCH_PREFIX: promote
+          COMMIT_SUBJECT: "chore(runners): promote ${{ inputs.runner_id }} to verified"
+        run: ./scripts/land-registry-change.sh

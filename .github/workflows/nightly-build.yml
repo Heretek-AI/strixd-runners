@@ -525,32 +525,30 @@ jobs:
           set -euo pipefail
           gh release edit "$RELEASE_TAG" --draft=false
 
-      # main is ruleset-protected (PR required + hygiene check);
-      # a direct bot push is rejected (run 51509016672, GH013).
-      # Land the nightly update as a bot PR with auto-merge on
-      # the single required check instead. No approval is
-      # required by the ruleset, so this merges unattended.
-      - name: Land runners.json via bot PR (auto-merge)
+      # main is ruleset-protected (PR required + hygiene check).
+      # Direct pushes are rejected (GH013), workflow-token PRs
+      # from bot-authored commits never trigger the required
+      # checks, and Actions PR creation needs the org setting —
+      # so landing runs as a GitHub App (see
+      # scripts/land-registry-change.sh). Without APP secrets
+      # the step fails loudly after pushing the branch.
+      - name: Mint landing token (GitHub App, optional)
+        if: steps.collect.outputs.has_built == 'true' && vars.APP_ID != ''
+        id: app-token
+        uses: actions/create-github-app-token@af35edadc00be37caa72ed9f3e6d5f7801bfdf09 # v1.11.7
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Land runners.json via protected-branch PR
         if: steps.collect.outputs.has_built == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          LANDING_TOKEN: ${{ steps.app-token.outputs.token }}
           RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
-        run: |
-          set -euo pipefail
-          if [ -z "$(git status --porcelain -- runners.json runners.json.bundle)" ]; then
-            echo "::notice::runners.json and bundle unchanged; nothing to commit."
-            exit 0
-          fi
-          branch="nightly/${RELEASE_TAG}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add runners.json runners.json.bundle
-          git commit --signoff -m "chore(runners): nightly update ${RELEASE_TAG} [skip ci]"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:"refs/heads/${branch}"
-          gh pr create --base main --head "$branch" \
-            --title "chore(runners): nightly update ${RELEASE_TAG}" \
-            --body "Automated nightly channel update for ${RELEASE_TAG} (runners.json + signature bundle)."
-          gh pr merge "$branch" --auto --merge
+        run: ./scripts/land-registry-change.sh
 
   pages:
     name: Publish APT/RPM repository to Pages
@@ -569,6 +567,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Seed from the latest published nightly release so an
+      # incremental run (only changed targets rebuilt) retains
+      # unchanged packages in the APT/RPM repositories instead
+      # of dropping them (CodeRabbit finding on PR #44).
+      - name: Seed unchanged packages from latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ runner.temp }}/packages"
+          latest="$(gh release list --limit 1 --json tagName --jq '.[0].tagName // ""')"
+          if [ -n "$latest" ]; then
+            echo "::notice::Seeding unchanged packages from release $latest"
+            gh release download "$latest" \
+              --pattern '*.deb' --pattern '*.rpm' \
+              --dir "${{ runner.temp }}/packages/seed"
+          else
+            echo "::notice::No prior nightly release; starting from this run's artifacts only"
+          fi
 
       - name: Download built packages
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
