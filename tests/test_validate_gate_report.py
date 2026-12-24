@@ -66,6 +66,17 @@ def good_report(**overrides: object) -> dict:
         "hardware": {"device": "gfx1151"},
         "evaluated_at": "2026-12-21T06:00:00Z",
         "metrics": {"tok_s": 42},
+        # S-38 evidence (required for pass).
+        "outcome": "ok",
+        "runner_image_digest": NIGHTLY_SHA,
+        "lane": "lane-0",
+        "device": "gfx1151",
+        "workload": {"kind": "chat-stream", "reps": 3},
+        "correctness": {
+            "prompt": "Reply with exactly: ok",
+            "passed": True,
+            "budget_tokens": 8,
+        },
     }
     report.update(overrides)
     return report
@@ -77,6 +88,7 @@ class ValidateGateReportTest(unittest.TestCase):
         report: object,
         manifest_obj: object = None,
         cli_id: str = RUNNER_ID,
+        extra_args: list[str] | None = None,
     ) -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -96,6 +108,9 @@ class ValidateGateReportTest(unittest.TestCase):
                     "gate-report.json",
                     "--runners-json",
                     "runners.json",
+                    "--now",
+                    "2026-12-21T07:00:00Z",
+                    *(extra_args or []),
                 ],
                 cwd=root,
                 env=env,
@@ -160,6 +175,71 @@ class ValidateGateReportTest(unittest.TestCase):
 
     def test_non_object_hardware_fails(self) -> None:
         self.assert_fails(good_report(hardware="gfx1151"))
+
+    def test_pass_without_correctness_block_refused(self) -> None:
+        # S-38 acceptance: pass-without-correctness => validator non-zero.
+        report = good_report()
+        del report["correctness"]
+        self.assert_fails(report)
+        self.assert_fails(good_report(correctness={"prompt": "x", "passed": True}))
+        self.assert_fails(
+            good_report(
+                correctness={
+                    "prompt": "x",
+                    "passed": False,
+                    "budget_tokens": 8,
+                }
+            )
+        )
+
+    def test_pass_without_ok_outcome_refused(self) -> None:
+        self.assert_fails(good_report(outcome="skipped-contended"))
+        report = good_report()
+        del report["outcome"]
+        self.assert_fails(report)
+
+    def test_digest_mismatch_refused(self) -> None:
+        self.assert_fails(good_report(runner_image_digest="b" * 64))
+
+    def test_stale_evaluated_at_refused(self) -> None:
+        result = self.run_validator(
+            good_report(),
+            extra_args=["--now", "2026-12-23T06:00:00Z"],
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("stale", result.stderr)
+
+    def test_future_skew_refused_even_when_staleness_disabled(self) -> None:
+        # --max-age-hours 0 disables only the age window; a
+        # report from the future is still a skew refusal.
+        result = self.run_validator(
+            good_report(evaluated_at="2026-12-21T08:00:00Z"),
+            extra_args=["--max-age-hours", "0"],
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("future", result.stderr)
+
+    def test_invalid_max_age_refused(self) -> None:
+        for value in ("-1", "nan", "inf"):
+            with self.subTest(value=value):
+                result = self.run_validator(
+                    good_report(), extra_args=["--max-age-hours", value]
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("--max-age-hours", result.stderr)
+
+    def test_future_evaluated_at_refused(self) -> None:
+        result = self.run_validator(
+            good_report(evaluated_at="2026-12-21T07:00:00Z"),
+            extra_args=["--now", "2026-12-21T06:00:00Z"],
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_missing_lane_or_device_refused(self) -> None:
+        self.assert_fails(good_report(lane=""))
+        report = good_report()
+        del report["device"]
+        self.assert_fails(report)
 
     def test_rocm_base_alias_passes(self) -> None:
         # The ROCm base answers to both registry aliases on either

@@ -1192,7 +1192,16 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   present must equal nightly `url`), `hardware` (object, e.g.
   `{vendor_id, device}`), `evaluated_at` (RFC 3339 string),
   `metrics` (free-form object). Unknown top-level keys are ignored
-  (forward-compatible). Validation lives in
+  (forward-compatible). **S-38 evidence (2026-12-23, additive):**
+  for `result == "pass"` the safety-guide validator additionally
+  requires `outcome == "ok"`, `runner_image_digest` (64-hex,
+  equal to the gated `sha256`), non-empty `lane` + `device`, a
+  `workload` echo object, a `correctness` block
+  (`prompt` non-empty, `passed: true`, `budget_tokens` positive
+  int), and `evaluated_at` freshness (present, ≤24h old by
+  default via `--max-age-hours`, ≤5m future skew; `--now`
+  overrides the clock for tests). A pass without correctness
+  evidence never promotes. Validation lives in
   `scripts/validate-gate-report.py` (stdlib only, no network);
   `promote-verified.yml` is dispatch-only (no `workflow_run`
   trigger) with inputs `runner_id` + `gate_report_url` (https,
