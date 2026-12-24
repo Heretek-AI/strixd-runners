@@ -1560,3 +1560,15 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   channel records — so one-URL downloaders verify unchanged.
   (An earlier split-tarball draft was replaced during review
   because the recorded URL must resolve to a real asset.)
+- **ROCm base zstd payloads (2026-12-24, issue #6):** nightly
+  run 51466974457 built all six legs green, then publish died
+  on the ROCm base RPM: the gzip `strixd-rocm-nightly-gfx1151`
+  deb+rpm pair measured ~2.43 GB *each* (tree 9.87 GB), over
+  the 2 GiB asset cap even after per-package staging.
+  `runners/rocm-nightly-gfx1151/nfpm.yaml` now sets
+  `deb.compression: zstd` / `rpm.compression: zstd` (nfpm
+  2.49.2): measured on the 10.4.0a20261223 tree, deb 1.42 GB
+  and rpm 1.52 GB, both payloads verified (deb
+  `data.tar.zst`, rpm zstd payload via `rpm -qpi`/`rpm2cpio`).
+  `stage-release-assets.sh` additionally refuses any staged
+  asset >= 2 GiB by name before upload.

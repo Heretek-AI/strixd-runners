@@ -81,8 +81,14 @@ for d in "$PKG_DIR"/packages-*; do
     die "expected exactly one .deb under $d, found $deb_count"
   fi
   while IFS= read -r -d '' pkg; do
+    size="$(stat -c %s "$pkg")"
+    # GitHub rejects release assets >= 2 GiB (HTTP 422). Refuse
+    # here, naming the asset, instead of dying mid-upload.
+    if [ "$size" -ge 2147483648 ]; then
+      die "asset ${target}-$(basename -- "$pkg") is $size bytes (>= 2 GiB GitHub release cap); recompress (nfpm zstd) or split the package"
+    fi
     cp -- "$pkg" "$OUT_DIR/${target}-$(basename -- "$pkg")"
-    echo "staged ${target}-$(basename -- "$pkg") ($(stat -c %s "$pkg") bytes)"
+    echo "staged ${target}-$(basename -- "$pkg") ($size bytes)"
   done < <(find "$d" -type f \( -name '*.deb' -o -name '*.rpm' \) -print0 | sort -z)
   staged=$((staged + 1))
 done
