@@ -1601,3 +1601,14 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   clobber (immutable) — accepted; the commit step is last.
   The burned immutable release from 51493487538 was deleted;
   the next nightly is a fresh full run.
+- **Nightly runners.json via bot PR (2026-12-24, issue #6):**
+  run 51509016672 completed the draft-first publish (release +
+  bundle live, immutable-safe) but the final direct push to
+  `main` was rejected GH013: the `keep summer safe` ruleset
+  requires changes through a pull request plus the
+  `hygiene / No machine-local paths` status check (no approval
+  required, no bypass actors). The publish job now pushes a
+  `nightly/<tag>` bot branch, opens the PR, and enables
+  auto-merge; the required hygiene check runs on that PR and
+  the merge lands once green. Pages job stays gated on the
+  publish job succeeding.
