@@ -524,7 +524,12 @@ jobs:
           set -euo pipefail
           gh release edit "$RELEASE_TAG" --draft=false
 
-      - name: Commit runners.json to main
+      # main is ruleset-protected (PR required + hygiene check);
+      # a direct bot push is rejected (run 51509016672, GH013).
+      # Land the nightly update as a bot PR with auto-merge on
+      # the single required check instead. No approval is
+      # required by the ruleset, so this merges unattended.
+      - name: Land runners.json via bot PR (auto-merge)
         if: steps.collect.outputs.has_built == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -535,11 +540,16 @@ jobs:
             echo "::notice::runners.json and bundle unchanged; nothing to commit."
             exit 0
           fi
+          branch="nightly/${RELEASE_TAG}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add runners.json runners.json.bundle
           git commit --signoff -m "chore(runners): nightly update ${RELEASE_TAG} [skip ci]"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:"refs/heads/${branch}"
+          gh pr create --base main --head "$branch" \
+            --title "chore(runners): nightly update ${RELEASE_TAG}" \
+            --body "Automated nightly channel update for ${RELEASE_TAG} (runners.json + signature bundle)."
+          gh pr merge "$branch" --auto --merge
 
   pages:
     name: Publish APT/RPM repository to Pages
