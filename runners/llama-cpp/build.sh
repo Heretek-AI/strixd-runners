@@ -122,6 +122,25 @@ die() {
   exit 1
 }
 log() { printf '%s\n' "$*"; }
+# Push with bounded retries: GHCR intermittently returns
+# "unknown blob" mid-push (nightly 51538760187, crucible leg,
+# after a ~65 min compile); a failed push must not discard the
+# built image. 3 attempts, 10s/20s backoff.
+push_image() {
+  local attempt=1
+  while true; do
+    if "$ENGINE" push "$1"; then
+      return 0
+    fi
+    if [ "$attempt" -ge 3 ]; then
+      die "push failed after 3 attempts: $1"
+    fi
+    log "push attempt $attempt failed for $1; retrying in $((attempt * 10))s ..."
+    sleep $((attempt * 10))
+    attempt=$((attempt + 1))
+  done
+}
+
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -542,7 +561,7 @@ if [ "$skip_oci" = false ]; then
 
   if [ "$push" = true ]; then
     log "Pushing $IMAGE:$IMAGE_TAG ..."
-    "$ENGINE" push "$IMAGE:$IMAGE_TAG"
+    push_image "$IMAGE:$IMAGE_TAG"
   fi
 
   if [ "$skip_packages" = false ]; then
