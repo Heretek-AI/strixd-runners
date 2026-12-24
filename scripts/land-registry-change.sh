@@ -63,7 +63,10 @@ subject="${COMMIT_SUBJECT:-chore(runners): nightly update ${RELEASE_TAG}}"
 git config user.name "$ACTOR_NAME"
 git config user.email "$ACTOR_EMAIL"
 git add runners.json runners.json.bundle
-git commit --signoff -m "${subject} [skip ci]"
+# NOTE: no [skip ci] marker — it suppresses Actions on the PR
+# head, including the required hygiene check the ruleset
+# demands (PRs #44/#46 stalled exactly on this).
+git commit --signoff -m "$subject"
 git push "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:"refs/heads/${branch}"
 
 if [ -z "${LANDING_TOKEN:-}" ]; then
