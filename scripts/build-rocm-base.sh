@@ -115,6 +115,25 @@ die() {
   exit 1
 }
 log() { printf '%s\n' "$*"; }
+# Push with bounded retries: GHCR intermittently returns
+# "unknown blob" mid-push (nightly 51538760187, crucible leg,
+# after a ~65 min compile); a failed push must not discard the
+# built image. 3 attempts, 10s/20s backoff.
+push_image() {
+  local attempt=1
+  while true; do
+    if "$ENGINE" push "$1"; then
+      return 0
+    fi
+    if [ "$attempt" -ge 3 ]; then
+      die "push failed after 3 attempts: $1"
+    fi
+    log "push attempt $attempt failed for $1; retrying in $((attempt * 10))s ..."
+    sleep $((attempt * 10))
+    attempt=$((attempt + 1))
+  done
+}
+
 
 command -v jq >/dev/null 2>&1 || die "jq is required but not found in PATH"
 command -v python3 >/dev/null 2>&1 || die "python3 is required but not found in PATH"
@@ -226,9 +245,9 @@ if [ "$skip_oci" = false ]; then
 
   if [ "$push" = true ]; then
     log "Pushing $IMAGE:$IMAGE_TAG and $IMAGE:nightly ..."
-    "$ENGINE" push "$IMAGE:$IMAGE_TAG"
+    push_image "$IMAGE:$IMAGE_TAG"
     if [ "$IMAGE_TAG" != "nightly" ]; then
-      "$ENGINE" push "$IMAGE:nightly"
+      push_image "$IMAGE:nightly"
     fi
   fi
 

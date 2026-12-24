@@ -1621,3 +1621,12 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   `pull-requests: write` to the publish job permissions. The
   run's `nightly/<tag>` branch carries the updated
   runners.json; a fresh dispatch after merge supersedes it.
+- **GHCR push retry (2026-12-24, issue #6):** nightly run
+  51538760187 compiled crucible for ~65 min, then the image
+  push died with `unknown blob` from GHCR mid-push — one
+  transient registry error discarded the image, packages, and
+  the publish. All engine `build.sh` scripts and
+  `scripts/build-rocm-base.sh` now push via a `push_image`
+  helper: 3 attempts, 10s/20s backoff, die only after the
+  third failure. Guarded by `tests/test_push_retry.py`
+  (no direct `$ENGINE push` outside the helper).
