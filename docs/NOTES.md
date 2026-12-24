@@ -1144,7 +1144,11 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   actions/upload-artifact `ea165f8d…` (# v4),
   actions/download-artifact `d3f86a10…` (# v4),
   actions/configure-pages `983d7736…` (# v5),
-  actions/upload-pages-artifact `56afc609…` (# v3),
+  actions/upload-pages-artifact `7b1f4a7…` (# v4.0.0, re-pinned
+  during run 51670139087 verification: v3 referenced
+  `actions/upload-artifact@v4` by tag, which the org's
+  `sha_pinning_required` policy rejects at job setup; v4.0.0 pins
+  the nested upload to the allowlisted full SHA `ea165f8d…`),
   actions/deploy-pages `d6db9016…` (# v4). All are within the
   `Heretek-AI/.github` org allowlist patterns (verified against
   `org-actions-allowlist.json` on `main`) or github-owned.
