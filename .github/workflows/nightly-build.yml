@@ -431,9 +431,14 @@ jobs:
             echo "::notice::Release $RELEASE_TAG exists; uploading with --clobber."
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
           else
+            # Draft first: releases are immutable once published,
+            # and the signature bundle is attached later in the
+            # job (run 51493487538 died at attach with HTTP 422
+            # "Cannot upload assets to an immutable release").
+            # The Publish step after Attach un-drafts it.
             gh release create "$RELEASE_TAG" \
               --title "Nightly $RELEASE_TAG" \
-              --prerelease --target "$GITHUB_SHA" \
+              --draft --prerelease --target "$GITHUB_SHA" \
               "${files[@]}"
           fi
 
@@ -505,8 +510,19 @@ jobs:
           RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
         run: |
           set -euo pipefail
-          # Rerun-safe (--clobber replaces the bundle asset only).
+          # Rerun-safe (--clobber replaces the bundle asset only);
+          # the release is still a draft here, so attaching works
+          # even under immutable-release enforcement.
           gh release upload "$RELEASE_TAG" runners.json.bundle --clobber
+
+      - name: Publish release (un-draft; immutable from here on)
+        if: steps.collect.outputs.has_built == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh release edit "$RELEASE_TAG" --draft=false
 
       - name: Commit runners.json to main
         if: steps.collect.outputs.has_built == 'true'

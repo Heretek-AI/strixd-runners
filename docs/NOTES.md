@@ -1590,3 +1590,14 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   local harness paths (flag verified against the pinned cosign
   3.1.7 binary). Regression test fakes cosign and asserts
   `--yes` reaches `sign-blob`.
+- **Immutable-release draft flow (2026-12-24, issue #6):**
+  nightly run 51493487538 got through asset upload and keyless
+  signing, then died attaching `runners.json.bundle`:
+  HTTP 422 "Cannot upload assets to an immutable release".
+  The dated release is now created as a draft, the bundle is
+  attached while still draft, and a Publish step un-drafts it
+  (`gh release edit --draft=false`) before the runners.json
+  commit. Residual: a rerun after full publish still cannot
+  clobber (immutable) — accepted; the commit step is last.
+  The burned immutable release from 51493487538 was deleted;
+  the next nightly is a fresh full run.
