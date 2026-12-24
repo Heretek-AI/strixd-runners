@@ -635,23 +635,37 @@ Runner `Dockerfile` clones the same upstream project at
   presets) — not a gfx1151 Runner configuration — so
   `--configuration vulkan` is rejected (exit 1) and the
   `gufo-vulkan` registry entry cannot be populated by this Runner.
-- XRT (build-time, unconditional): `CMakeLists.txt:92-93` requires
-  `xrt/xrt_bo.h` and `libxrt_coreutil` from `/opt/xilinx/xrt`
-  (or `XRT_DIR` / `XILINX_XRT`) on every configuration, because
-  `gufo_npu_xrt` (the NPU module, `src/platform/npu/CMakeLists.txt:24-32`)
-  links `XRT::xrt_coreutil`. XRT has no distribution package
+- XRT (build-time + runtime, issue #34): `CMakeLists.txt:92-93`
+  requires `xrt/xrt_bo.h` and `libxrt_coreutil` from
+  `/opt/xilinx/xrt` (or `XRT_DIR` / `XILINX_XRT`) on every
+  configuration, because `gufo_npu_xrt` (the NPU module,
+  `src/platform/npu/CMakeLists.txt:24-32`) links
+  `XRT::xrt_coreutil`. XRT has no distribution package
   (`docs/install/source.md:39-42`); upstream builds it only via Nix
-  (`.devops/nix/xrt/default.nix` pins XRT `06c43a7f93fe...` +
-  xdna-driver `010b7d2fbcb1...`). The `Dockerfile` therefore
-  requires a prebuilt XRT prefix via `XRT_DIR`/`XRT_PREFIX` build
-  args and fails clearly without one, instead of reproducing the
-  Nix-only XRT build unverified. Runtime: `gufo` itself does not
-  link XRT — the module is dlopen'd on first NPU use
-  (`src/platform/npu/probe.cpp:36-55`, searching
-  `<prefix>/lib/gufo/libgufo_npu_xrt.so` beside the executable's
-  `bin/`), while `gufo_npu` (statically linked) dlopens XRT through
-  the module's C interface. So no XRT package dependency is
-  declared; the module ships in `lib/gufo/`.
+  (`.devops/nix/xrt/default.nix` pins XRT
+  `06c43a7f93fee129d32def1d372e17a8e69c05d2` + xdna-driver
+  `010b7d2fbcb10b5412cdf829e0a53728f43de01d`). `Dockerfile` stage 1
+  (`xrt-builder`) now reproduces that pinned pair from SHA-256
+  verified codeload tarballs (XRT + xdna-driver + every XRT
+  submodule at its recorded gitlink commit; checksums in the
+  Dockerfile), builds XRT NPU-only (`XRT_NPU=ON`, `XRT_ALVEO=OFF`,
+  `XRT_UPSTREAM_DEBIAN=ON`, `DISABLE_WERROR=ON`, pyxrt off) and the
+  matched amdxdna plugin (`xdna-wrapper.CMakeLists.txt`, plugin
+  2.26.0, `MAP_LOCKED`→`MAP_POPULATE` as in upstream Nix), installing
+  the prefix at `/opt/xilinx/xrt` (79 MB) copied into the final image
+  with `ldconfig` + `XILINX_XRT=/opt/xilinx/xrt`. `XRT_DIR`/
+  `XRT_PREFIX` remain optional overrides for a custom prebuilt
+  prefix. Runtime: `gufo` itself does not link XRT — the module is
+  dlopen'd on first NPU use (`src/platform/npu/probe.cpp:36-55`,
+  searching `<prefix>/lib/gufo/libgufo_npu_xrt.so` beside the
+  executable's `bin/`), while `gufo_npu` (statically linked) dlopens
+  XRT through the module's C interface. The build now runs `ldd` on
+  `libgufo_npu_xrt.so` and `libxrt_driver_xdna.so.2` inside the image
+  (both resolve via `/etc/ld.so.conf.d/xrt.conf`) and the OCI smoke
+  check asserts the XRT CMake config, `libxrt_coreutil.so.2` and the
+  plugin symlink exist. Native `.deb`/`.rpm` packages still do not
+  declare an XRT dependency (no distribution package exists); the
+  packaged modules ship in `lib/gufo/`.
 - Extensions: `GUFO_EXTENSIONS_FROM_LOCK=ON` selects the shipped
   `extensions.lock` set (14 extensions) as releases do
   (`docs/install/source.md:35-37`; `cmake/GufoExtensionDiscovery.cmake:7,121`).
@@ -708,10 +722,10 @@ Runner `Dockerfile` clones the same upstream project at
   `ROCM_IMAGE` if set, else explicit `BASE_IMAGE`, else
   `ghcr.io/heretek-ai/strixd-rocm-nightly-gfx1151:<sanitized ROCM_VERSION>`
   (resolved live via `scripts/resolve-rocm-nightly.sh` under
-  `timeout 120` when neither is set, exit status preserved). For
-  gufo, `XRT_DIR` (or the `Dockerfile`'s `XRT_PREFIX`) must also
-  name a prebuilt XRT prefix in the base image — without it the
-  build fails at configure with a clear error (see the XRT bullet).
+  `timeout 120` when neither is set, exit status preserved). Gufo's
+  image bakes the pinned XRT + amdxdna plugin prefix in `Dockerfile`
+  stage 1 (issue #34); `XRT_DIR`/`XRT_PREFIX` are optional overrides
+  only (see the XRT bullet).
 - Depends: both packagers declare
   `strixd-rocm-nightly-gfx1151 (>= <pin>)` deb / `>= <pin>` rpm
   (R3 pin pattern; default pin = resolved `ROCM_VERSION`,
@@ -719,8 +733,9 @@ Runner `Dockerfile` clones the same upstream project at
   alongside, exactly as R3). project-maya declares nothing else
   (verified: `GGML_OPENMP=OFF`, HIP libs from the ROCm base). gufo
   additionally declares `libgomp1`/`libgomp` (verified OpenMP
-  linkage above); XRT is deliberately not declared (build-time
-  only; runtime dlopen).
+  linkage above); XRT is deliberately not declared as a package
+  dependency (no distribution package; the OCI image bakes the
+  pinned prefix, native packages rely on host XRT for NPU use).
 - Renderer: R3's hardened renderer copied verbatim per Engine
   (anchor/tag stripping, quote-aware flow split, any-indent block
   items, inferred packager indent, case-insensitive headers
@@ -1682,3 +1697,52 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   runs. Never write the literal marker in any PR commit
   message in this repo. Nightly channels populated on main
   via PR #46 (run 51567206058); issues #5/#6 closed.
+
+## R4 follow-up — gufo XRT + Loom baked into the image (2026-12-24, issue #34)
+
+- **XRT + amdxdna plugin stage** (`runners/gufo/Dockerfile` stage 1,
+  `xrt-builder`): builds the same matched pair pinned by upstream
+  gufo `.devops/nix/xrt/default.nix` — XRT
+  `06c43a7f93fee129d32def1d372e17a8e69c05d2` and xdna-driver
+  `010b7d2fbcb10b5412cdf829e0a53728f43de01d` (plugin 2.26.0) — from
+  codeload tarballs whose SHA-256 (and every XRT submodule gitlink at
+  its recorded commit: aiebu, ELFIO, cxxopts, zstd, GSL,
+  dma_ip_drivers, Detours, XDP, aie-codegen, aie-regdb) is verified
+  before extraction. Upstream's Nix patches are reproduced (Alveo
+  driver/DKMS off, `-Werror` dropped, graphviz/wget spec stub,
+  aie2ps spec generation skipped, OpenCL ICD inside the prefix) and
+  the plugin uses `xdna-wrapper.CMakeLists.txt` with the
+  `MAP_LOCKED`→`MAP_POPULATE` buffer patch. Prefix installs to
+  `/opt/xilinx/xrt` and is copied into the final stage with
+  `ldconfig` + `XILINX_XRT=/opt/xilinx/xrt`; `XRT_DIR`/`XRT_PREFIX`
+  stay optional override build args.
+- **Loom upstream stage** (`loom-builder`): gufo's own configure
+  previously built hrx-system v0.3.0 (`e2c41a720363911c04606ce0f4417e2d55630352`)
+  at build time (3600 steps) and failed on a rate-limited GitLab
+  `libdrm` FetchContent. Stage 2 mirrors upstream
+  `.devops/nix/hrx/loom-runtime.nix`: verifies the hrx-system tarball
+  SHA-256, prefetches every locked dependency with
+  `runners/gufo/loom/hrx-deps.py` (SHA-256 verified; libdrm headers
+  come from Ubuntu `libdrm-dev` via
+  `FETCHCONTENT_SOURCE_DIR_LIBDRM_HEADERS`), builds `loom_upstream`
+  and exports the prefix via `loom/export_upstream.py`, passed as
+  `GUFO_LOOM_UPSTREAM=/opt/gufo/loom-upstream` (gufo's runtime.cmake
+  revision check rejects a mismatched export). Vendored scripts come
+  from `gufo-org/gufo@3b440f2445c2901626220821dc0f0ebb7b6a52c1`.
+- **Verification (local spike, 2026-12-24, base
+  `ghcr.io/heretek-ai/strixd-rocm-nightly-gfx1151:10.4.0a20261223`,
+  gufo upstream main `3b440f2445c2901626220821dc0f0ebb7b6a52c1`):**
+  full OCI build exit 0; in-image configure/build installed `bin/gufo`
+  + `lib/gufo/libgufo_npu_xrt.so` + `lib/gufo/libloom_text_embed.so`;
+  `gufo --help` and `gufo --version` ran (14 extensions, provider
+  `loom-text: available`); `ldd` on `libgufo_npu_xrt.so` and
+  `libxrt_driver_xdna.so.2` reported no missing libraries; full
+  `build.sh` packaging produced both
+  `strixd-runner-gufo_0.0.0+spike_amd64.deb` (235 MB) and
+  `strixd-runner-gufo-0.0.0+spike-1.x86_64.rpm` (237 MB). Full OCI
+  image 15.8 GB (base 12.5 GB).
+- **Re-add status**: `gufo-rocm-gfx1151` restored to `runners.json`
+  (issue #34); `scripts/check-runners-consistency.py` passes (6
+  entries), `shellcheck runners/gufo/build.sh` clean, Python tests
+  105 passed. The nightly dispatch must still build green and populate
+  the `gufo-rocm-gfx1151` nightly channel.

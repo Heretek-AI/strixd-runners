@@ -1,0 +1,39 @@
+# Wrapper CMakeLists for building only the amdxdna XRT plugin from the
+# pinned xdna-driver source against the pinned XRT prefix (mirrors
+# gufo-org/gufo .devops/nix/xrt/xrt-plugin-amdxdna.nix). Installed by
+# runners/gufo/Dockerfile over the upstream top-level CMakeLists.txt.
+cmake_minimum_required(VERSION 3.18)
+project(xrt-plugin-amdxdna)
+
+set(XRT_UPSTREAM ON)
+
+add_library(xrt_core SHARED IMPORTED)
+set_target_properties(xrt_core PROPERTIES
+  IMPORTED_LOCATION "${XRT_INSTALL_DIR}/lib/libxrt_core.so"
+  INTERFACE_INCLUDE_DIRECTORIES "${XRT_INSTALL_DIR}/include"
+)
+
+add_library(xrt_coreutil SHARED IMPORTED)
+set_target_properties(xrt_coreutil PROPERTIES
+  IMPORTED_LOCATION "${XRT_INSTALL_DIR}/lib/libxrt_coreutil.so"
+  INTERFACE_INCLUDE_DIRECTORIES "${XRT_INSTALL_DIR}/include"
+)
+
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/gen)
+file(WRITE ${CMAKE_BINARY_DIR}/gen/version.h
+"#pragma once
+#define XRT_VERSION \"${XRT_VERSION_STRING}\"
+#define XRT_VERSION_MAJOR 2
+#define XRT_VERSION_MINOR 26
+#define XRT_VERSION_PATCH 0
+")
+
+set(XRT_BINARY_DIR ${CMAKE_BINARY_DIR})
+set(XRT_PLUGIN_VERSION_STRING ${XRT_VERSION_STRING})
+set(XRT_SOVERSION 2)
+
+set(XDNA_PKG_LIB_DIR "lib")
+set(XDNA_COMPONENT "xdna")
+set(XDNA_BIN_DIR "${CMAKE_BINARY_DIR}/bin")
+
+add_subdirectory(src/shim)
