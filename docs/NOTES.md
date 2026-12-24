@@ -1612,3 +1612,12 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   auto-merge; the required hygiene check runs on that PR and
   the merge lands once green. Pages job stays gated on the
   publish job succeeding.
+- **Publish job needs pull-requests: write (2026-12-24, issue
+  #6):** run 51523471238 built all legs and published the
+  release (draft-first + bundle attach clean), then the bot-PR
+  step failed `Resource not accessible by integration
+  (createPullRequest)` — the publish job granted only
+  `contents: write` + `id-token: write`. Added
+  `pull-requests: write` to the publish job permissions. The
+  run's `nightly/<tag>` branch carries the updated
+  runners.json; a fresh dispatch after merge supersedes it.

@@ -336,6 +336,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      pull-requests: write  # bot PR landing runners.json (S-36 ruleset)
       id-token: write  # cosign keyless signing (S-43)
     outputs:
       has_built: ${{ steps.collect.outputs.has_built }}
