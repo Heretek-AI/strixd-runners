@@ -1662,3 +1662,16 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   suppression: #44's human-opened PR also lacked runs).
   Marker removed from land-registry-change.sh; #46 unstuck
   with a human-authored empty retrigger commit (94a781e).
+- **Pages decoupled from publish (2026-12-24, issue #6):**
+  the Pages job needed the whole publish job, so a landing
+  failure (missing App credentials) skipped APT/RPM
+  publication for an already-published release (run
+  51567206058; CodeRabbit finding on PR #46). Pages now needs
+  `[changes, build]` directly; its latest-release seeding
+  retains unchanged packages and recovers skipped runs.
+  Also corrected: the recurring "[skip ci] suppresses
+  checks" diagnosis — the literal marker token in a PR head
+  commit SUBJECT (even mid-sentence, e.g. "drop [skip ci]
+  from...") suppresses all Actions runs for that PR; bot
+  authorship was a red herring (#44/#46/#47 all stalled on
+  subjects containing the token).

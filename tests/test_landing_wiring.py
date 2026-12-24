@@ -42,6 +42,14 @@ class LandingWiringTests(unittest.TestCase):
         self.assertIn("actions/create-github-app-token@", text)
         self.assertIn("scripts/land-registry-change.sh", text)
 
+    def test_pages_job_not_gated_on_publish(self) -> None:
+        # A landing failure must not skip APT/RPM publication:
+        # pages needs [changes, build], never publish.
+        text = (WORKFLOWS / "nightly-build.yml").read_text(encoding="utf-8")
+        pages_block = text.split("\n  pages:\n", 1)[1]
+        self.assertIn("needs: [changes, build]", pages_block)
+        self.assertNotIn("needs.publish", pages_block.split("steps:")[0])
+
     def test_pages_job_seeds_from_latest_release(self) -> None:
         text = (WORKFLOWS / "nightly-build.yml").read_text(encoding="utf-8")
         self.assertIn("Seed unchanged packages from latest release", text)

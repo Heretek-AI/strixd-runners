@@ -550,10 +550,16 @@ jobs:
           RELEASE_TAG: ${{ steps.tag.outputs.release_tag }}
         run: ./scripts/land-registry-change.sh
 
+  # Pages depends on the build job directly, NOT on publish:
+  # a registry-landing failure (e.g. missing App credentials)
+  # must never skip APT/RPM repository publication for an
+  # already-published release (CodeRabbit finding on PR #46).
+  # The seed step retains unchanged packages from the latest
+  # release, so this also recovers skipped runs incrementally.
   pages:
     name: Publish APT/RPM repository to Pages
-    if: needs.changes.outputs.has_changes == 'true' && needs.publish.outputs.has_built == 'true'
-    needs: [changes, publish]
+    if: needs.changes.outputs.has_changes == 'true'
+    needs: [changes, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
