@@ -125,7 +125,7 @@ sign-local)
   config="$tmpdir/signing-config.json"
   "$COSIGN_BIN" signing-config create --out "$config" >/dev/null
   "$COSIGN_BIN" sign-blob --key "$sign_key" --signing-config "$config" \
-    --bundle "$BUNDLE" "$FILE" >/dev/null
+    --yes --bundle "$BUNDLE" "$FILE" >/dev/null
   printf 'signed (local key): %s -> %s\n' "$FILE" "$BUNDLE"
   ;;
 sign-keyless)
@@ -133,7 +133,10 @@ sign-keyless)
     die "keyless catalog signing refused: SIGNED_CATALOG_IDENTITY_CONFIRMED=0 kill-switch is set"
   command -v "$COSIGN_BIN" >/dev/null 2>&1 || die "cosign not found (set COSIGN_BIN)"
   [ -f "$FILE" ] || die "catalog not found: $FILE"
-  "$COSIGN_BIN" sign-blob --bundle "$BUNDLE" "$FILE" >/dev/null
+  # --yes: skip cosign's interactive confirmation prompt (it
+  # declines on EOF stdin in CI; nightly run 51478673794 died
+  # here after upload succeeded).
+  "$COSIGN_BIN" sign-blob --yes --bundle "$BUNDLE" "$FILE" >/dev/null
   printf 'signed (keyless): %s -> %s\n' "$FILE" "$BUNDLE"
   ;;
 verify)

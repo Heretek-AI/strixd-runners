@@ -58,6 +58,31 @@ class SignHarnessTest(unittest.TestCase):
             self.assertIn("dry-run", result.stdout)
             self.assertFalse((root / "runners.json.bundle").exists())
 
+    def test_keyless_sign_passes_yes_to_cosign(self) -> None:
+        # Regression (nightly 51478673794): cosign's interactive
+        # confirmation prompt declines on EOF stdin in CI; the
+        # keyless path must pass --yes.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "runners.json").write_text(
+                '{"schema": "strixd.runners.v1"}\n', encoding="utf-8"
+            )
+            argv_log = root / "argv.log"
+            fake = root / "cosign"
+            fake.write_text(
+                "#!/bin/sh\n"
+                f"printf '%s\\n' \"$*\" >> {argv_log}\n"
+                'for a in "$@"; do :; done\n'
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            result = self.run_harness(
+                root, "--keyless", extra_env={"COSIGN_BIN": str(fake)}
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("sign-blob --yes", argv_log.read_text(encoding="utf-8"))
+
     def test_keyless_kill_switch_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -93,7 +118,9 @@ class SignHarnessTest(unittest.TestCase):
     def test_default_identity_regexp_is_san_form(self) -> None:
         import re
 
-        script = (REPO_ROOT / "scripts" / "sign-runners-json.sh").read_text(encoding="utf-8")
+        script = (REPO_ROOT / "scripts" / "sign-runners-json.sh").read_text(
+            encoding="utf-8"
+        )
         match = re.search(r'COSIGN_IDENTITY_REGEXP:-([^}"]+)', script)
         self.assertIsNotNone(match)
         pattern = match.group(1)  # type: ignore[union-attr]
@@ -127,10 +154,19 @@ class SignHarnessTest(unittest.TestCase):
             (nightly, True),
             (promote, True),
             (f"{base}/ci.yml@refs/heads/main", False),
-            (f"https://github.com/Heretek-AI/strixd/.github/workflows/release.yml@refs/heads/main", False),
+            (
+                f"https://github.com/Heretek-AI/strixd/.github/workflows/release.yml@refs/heads/main",
+                False,
+            ),
             (f"{base}/nightly-build.yml@refs/heads/feature-x", False),
-            ("https://githubXcom/Heretek-AI/strixd-runners/.github/workflows/nightly-build.yml@refs/heads/main", False),
-            ("repo:Heretek-AI/strixd-runners:.github/workflows/nightly-build.yml@refs/heads/main", False),
+            (
+                "https://githubXcom/Heretek-AI/strixd-runners/.github/workflows/nightly-build.yml@refs/heads/main",
+                False,
+            ),
+            (
+                "repo:Heretek-AI/strixd-runners:.github/workflows/nightly-build.yml@refs/heads/main",
+                False,
+            ),
             # Anchor/escape boundary negatives: a weakened pin
             # (lost ^, $, or \.yml escape) must fail these.
             (f"prefix-{nightly}", False),
@@ -143,10 +179,22 @@ class SignHarnessTest(unittest.TestCase):
             (promote.replace("github.com", "githubXcom"), False),
         ]
         sites = {
-            "harness default": (REPO_ROOT / "scripts" / "sign-runners-json.sh", r"COSIGN_IDENTITY_REGEXP:-([^}]+)"),
-            "watchdog": (REPO_ROOT / ".github" / "workflows" / "watchdog.yml", r"WATCHDOG_IDENTITY_REGEXP: '([^']+)'"),
-            "nightly pin": (REPO_ROOT / ".github" / "workflows" / "nightly-build.yml", r"nightly-build[^']*--identity-regexp '([^']+)'|--identity-regexp '([^']*nightly[^']+)'"),
-            "promote pin": (REPO_ROOT / ".github" / "workflows" / "promote-verified.yml", r"--identity-regexp '([^']*promote[^']+)'"),
+            "harness default": (
+                REPO_ROOT / "scripts" / "sign-runners-json.sh",
+                r"COSIGN_IDENTITY_REGEXP:-([^}]+)",
+            ),
+            "watchdog": (
+                REPO_ROOT / ".github" / "workflows" / "watchdog.yml",
+                r"WATCHDOG_IDENTITY_REGEXP: '([^']+)'",
+            ),
+            "nightly pin": (
+                REPO_ROOT / ".github" / "workflows" / "nightly-build.yml",
+                r"nightly-build[^']*--identity-regexp '([^']+)'|--identity-regexp '([^']*nightly[^']+)'",
+            ),
+            "promote pin": (
+                REPO_ROOT / ".github" / "workflows" / "promote-verified.yml",
+                r"--identity-regexp '([^']*promote[^']+)'",
+            ),
         }
         for label, (path, rx) in sites.items():
             text = path.read_text(encoding="utf-8")
@@ -159,14 +207,20 @@ class SignHarnessTest(unittest.TestCase):
                 own = nightly if label == "nightly pin" else promote
                 other = promote if label == "nightly pin" else nightly
                 self.assertTrue(re.search(pattern, own), f"{label} must accept own SAN")
-                self.assertFalse(re.search(pattern, other), f"{label} must reject sibling SAN")
+                self.assertFalse(
+                    re.search(pattern, other), f"{label} must reject sibling SAN"
+                )
                 for subject, exp in matrix:
                     if subject in (own, other):
                         continue
-                    self.assertEqual(bool(re.search(pattern, subject)), exp, f"{label}: {subject}")
+                    self.assertEqual(
+                        bool(re.search(pattern, subject)), exp, f"{label}: {subject}"
+                    )
             else:
                 for subject, exp in matrix:
-                    self.assertEqual(bool(re.search(pattern, subject)), exp, f"{label}: {subject}")
+                    self.assertEqual(
+                        bool(re.search(pattern, subject)), exp, f"{label}: {subject}"
+                    )
 
     @unittest.skipUnless(cosign_bin(), "cosign binary not available")
     def test_local_key_sign_verify_and_tamper(self) -> None:

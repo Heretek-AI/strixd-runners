@@ -1581,3 +1581,12 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   `data.tar.zst`, rpm zstd payload via `rpm -qpi`/`rpm2cpio`).
   `stage-release-assets.sh` additionally refuses any staged
   asset >= 2 GiB by name before upload.
+- **cosign keyless sign --yes (2026-12-24, issue #6):** nightly
+  run 51478673794 built all six legs (crucible 72m) and uploaded
+  release assets, then publish died at
+  `sign-runners-json.sh --keyless`: cosign 3.1.7's interactive
+  confirmation prompt declined on EOF stdin ("user declined the
+  prompt"). `sign-blob` now passes `--yes` in both keyless and
+  local harness paths (flag verified against the pinned cosign
+  3.1.7 binary). Regression test fakes cosign and asserts
+  `--yes` reaches `sign-blob`.
