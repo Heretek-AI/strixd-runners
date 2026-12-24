@@ -1653,3 +1653,12 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   promote-verified no longer pushes to main directly, and the
   Pages job seeds unchanged packages from the latest nightly
   release so incremental builds retain them.
+- **[skip ci] suppresses the required check (2026-12-24):**
+  landing helper commits carried `[skip ci]` in the subject
+  (belt-and-braces from the direct-push era). On a PR head
+  that marker skips ALL workflow runs — including the required
+  `hygiene / No machine-local paths` check — so nightly PRs
+  #44/#46 sat BLOCKED with the check absent (not bot-author
+  suppression: #44's human-opened PR also lacked runs).
+  Marker removed from land-registry-change.sh; #46 unstuck
+  with a human-authored empty retrigger commit (94a781e).
