@@ -30,9 +30,11 @@
 #   NFPM_CONFIG          nfpm template (default: runners/gufo/nfpm.yaml)
 #   OUTPUT_DIR           package output dir (default: <repo>/dist)
 #   GUFO_BIN_DIR         prebuilt tree root to package (--skip-oci only)
-#   XRT_DIR                prebuilt XRT CMake config dir (OCI builds only)
-#   XRT_PREFIX             prebuilt XRT prefix (OCI builds only; used
-#                          when XRT_DIR is empty)
+#   XRT_DIR                optional override: prebuilt XRT CMake config
+#                          dir (OCI builds only; default: the pinned
+#                          XRT prefix baked into the image)
+#   XRT_PREFIX             optional override: prebuilt XRT prefix (OCI
+#                          builds only; used when XRT_DIR is empty)
 #   PUSH=1               push the OCI tag (same as --push)
 set -euo pipefail
 
@@ -117,6 +119,10 @@ digit and contain no '..', whitespace, '/' or '\', else it is rejected.
 OCI tags additionally map '+'/'~' and other invalid characters to '-'
 (max 128 chars).
 
+The OCI image bakes the pinned XRT + amdxdna plugin prefix (built from
+checksum-verified source in runners/gufo/Dockerfile stage 1); XRT_DIR
+and XRT_PREFIX are optional overrides for a custom prebuilt prefix.
+
 Environment: CONFIGURATION, UPSTREAM_REF, RUNNER_VERSION, ROCM_ARCH,
 ROCM_VERSION, ROCM_IMAGE, RESOLVE_ROCM_SCRIPT, BASE_IMAGE, IMAGE,
 IMAGE_TAG, CONTAINER_ENGINE, NFPM_BIN, NFPM_CONFIG, OUTPUT_DIR,
@@ -149,7 +155,6 @@ push_image() {
     attempt=$((attempt + 1))
   done
 }
-
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -487,7 +492,9 @@ smoke_check_local() {
   # (lib/gufo/libgufo_npu_xrt.so for XRT, libloom_text_embed.so for
   # Loom; src/platform/npu/probe.cpp, CMakeLists.txt install rules):
   # both ship in the packaged tree next to gufo and are required,
-  # checked ELF-only (ldd would need XRT present on this host).
+  # checked ELF-only here (ldd would need XRT present on the packaging
+  # host; the OCI smoke check above resolves it against the baked
+  # /opt/xilinx/xrt prefix).
   [ -e "$dir/../lib/gufo/libgufo_npu_xrt.so" ] || die "libgufo_npu_xrt.so sibling module is required next to gufo: $dir/../lib/gufo/libgufo_npu_xrt.so"
   check_elf_only "$dir/../lib/gufo/libgufo_npu_xrt.so"
   [ -e "$dir/../lib/gufo/libloom_text_embed.so" ] || die "libloom_text_embed.so sibling module is required next to gufo: $dir/../lib/gufo/libloom_text_embed.so"
@@ -604,7 +611,7 @@ if [ "$skip_oci" = false ]; then
 
   log "Smoke-checking $IMAGE:$IMAGE_TAG in a container ..."
   "$ENGINE" run --rm --entrypoint sh "$IMAGE:$IMAGE_TAG" -c \
-    'file /opt/strixd/runners/gufo/bin/gufo | grep -q ELF && { ldd /opt/strixd/runners/gufo/bin/gufo 2>&1 || ldd /opt/strixd/runners/gufo/bin/gufo 2>&1 | grep -q "not a dynamic executable"; } && ! ldd /opt/strixd/runners/gufo/bin/gufo 2>&1 | grep -q "not found" && file /opt/strixd/runners/gufo/lib/gufo/libgufo_npu_xrt.so | grep -q ELF && file /opt/strixd/runners/gufo/lib/gufo/libloom_text_embed.so | grep -q ELF && timeout 30 /opt/strixd/runners/gufo/bin/gufo --help && timeout 30 /opt/strixd/runners/gufo/bin/gufo --version'
+    'file /opt/strixd/runners/gufo/bin/gufo | grep -q ELF && { ldd /opt/strixd/runners/gufo/bin/gufo 2>&1 || ldd /opt/strixd/runners/gufo/bin/gufo 2>&1 | grep -q "not a dynamic executable"; } && ! ldd /opt/strixd/runners/gufo/bin/gufo 2>&1 | grep -q "not found" && file /opt/strixd/runners/gufo/lib/gufo/libgufo_npu_xrt.so | grep -q ELF && file /opt/strixd/runners/gufo/lib/gufo/libloom_text_embed.so | grep -q ELF && test -f /opt/xilinx/xrt/share/cmake/XRT/xrt-config.cmake && test -f /opt/xilinx/xrt/lib/libxrt_coreutil.so.2 && test -e /opt/xilinx/xrt/lib/libxrt_driver_xdna.so.2 && ! ldd /opt/strixd/runners/gufo/lib/gufo/libgufo_npu_xrt.so 2>&1 | grep -q "not found" && ! ldd /opt/xilinx/xrt/lib/libxrt_driver_xdna.so.2 2>&1 | grep -q "not found" && timeout 30 /opt/strixd/runners/gufo/bin/gufo --help && timeout 30 /opt/strixd/runners/gufo/bin/gufo --version'
 
   if [ "$push" = true ]; then
     log "Pushing $IMAGE:$IMAGE_TAG ..."
