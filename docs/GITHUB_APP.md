@@ -73,6 +73,14 @@ The landing step is gated on `vars.APP_ID != ''`. When both are set it
 also checks the App can read the repo through `gh api /user` (to pick
 the bot login for commit authorship).
 
+> **Repository prerequisite — Allow auto-merge:** in
+> `Heretek-AI/strixd-runners` → **Settings → General → Pull Requests**,
+> enable **Allow auto-merge** (`gh api -X PATCH repos/Heretek-AI/strixd-runners -F allow_auto_merge=true`).
+> `scripts/land-registry-change.sh` opens the bot PR and runs
+> `gh pr merge --auto --merge`; without this setting the PR is created
+> but landing exits with `GraphQL: Auto merge is not allowed for this
+> repository (enablePullRequestAutoMerge)`.
+
 ## 4. Verify
 
 1. Run the nightly workflow (**Actions → Nightly build → Run

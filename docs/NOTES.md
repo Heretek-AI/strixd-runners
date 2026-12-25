@@ -1779,3 +1779,23 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   is now empty (gufo admitted); re-add an onboarding entry only for a
   future runner that cannot enter `runners.json` before its first
   green build.
+- **App landing verification (run 51688450079, 2026-12-25, `force_all`):**
+  all seven build legs succeeded (rocm base, llama-cpp vulkan/rocm,
+  libosmos, project-maya, crucible-strix-halo, gufo); publish completed
+  update/gate/signing/verification and published
+  `nightly-20261225-51688450079`. With `APP_ID=6385194` +
+  `APP_PRIVATE_KEY` configured, **Mint landing token** succeeded, the
+  App pushed `nightly/nightly-20261225-51688450079`, and opened PR #56
+  as `app/strixd-runners-landing` with required CI checks running
+  (proving App credentials, repo scope, and label permissions work).
+  The only remaining failure was `gh pr merge --auto --merge`:
+  `GraphQL: Auto merge is not allowed for this repository
+  (enablePullRequestAutoMerge)` because repo setting `allow_auto_merge`
+  was false. Enabled `allow_auto_merge=true` and documented it as a
+  repository prerequisite in `docs/GITHUB_APP.md`; PR #56 then merged
+  via auto-merge. Also removed the unsupported
+  `permission-contents`/`permission-pull-requests` inputs from the
+  `actions/create-github-app-token@af35edad…` steps in
+  `nightly-build.yml` and `promote-verified.yml` (the action warned;
+  installation token permissions come from the App's configured
+  Contents RW + Pull requests RW, not action inputs).

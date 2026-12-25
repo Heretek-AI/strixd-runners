@@ -83,6 +83,23 @@ class LandingWiringTests(unittest.TestCase):
         self.assertNotIn('--built "$RUNNER_TEMP/built.json"', block)
         self.assertIn("trap 'rm -f .built-targets.json' EXIT", block)
 
+    def test_app_token_steps_do_not_pass_unsupported_permission_inputs(self) -> None:
+        # Regression (run 51688450079): create-github-app-token v1.11.7
+        # warned that permission-contents / permission-pull-requests are
+        # not valid inputs; installation-token permissions come from the
+        # App installation itself.
+        for filename in ("nightly-build.yml", "promote-verified.yml"):
+            text = (WORKFLOWS / filename).read_text(encoding="utf-8")
+            self.assertNotIn("permission-contents:", text, filename)
+            self.assertNotIn("permission-pull-requests:", text, filename)
+
+    def test_app_doc_documents_auto_merge_prerequisite(self) -> None:
+        # Regression: landing failed with enablePullRequestAutoMerge until
+        # repository allow_auto_merge was enabled.
+        text = (REPO_ROOT / "docs" / "GITHUB_APP.md").read_text(encoding="utf-8")
+        self.assertIn("Allow auto-merge", text)
+        self.assertIn("allow_auto_merge", text)
+
     def test_landing_script_requires_app_token(self) -> None:
         script = (REPO_ROOT / "scripts" / "land-registry-change.sh").read_text(
             encoding="utf-8"
