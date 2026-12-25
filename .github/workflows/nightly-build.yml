@@ -647,6 +647,7 @@ jobs:
       - name: Seed unchanged packages from per-target releases
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           PKG_DIR: ${{ runner.temp }}/packages
           RUNNERS_JSON: runners.json
           MATRIX_JSON: ${{ needs.changes.outputs.matrix }}
