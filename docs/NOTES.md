@@ -1846,3 +1846,21 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   token (CI caught this on PR #57); v3.5.0 supports both scoped
   permission inputs, satisfying zizmor and minting a Contents:write +
   Pull-requests:write token.
+- **End-to-end green verification (run 51714523909, 2026-12-25,
+  `targets=libosmos-rocm-gfx1151`):** all jobs succeeded:
+  `Normalize GitHub App private key (PKCS#8)` → `Mint landing token`
+  (v3.5.0 scoped) → `Land runners.json via protected-branch PR`
+  opened App-authored PR #63 which auto-merged; Pages seeded the
+  newest complete package pair per target (six targets from release
+  51688450079 + freshly built libosmos from 51714523909), restoring
+  the full repository (APT Packages + RPM primary show all 7 packages:
+  rocm base, crucible, gufo, libosmos, llama-cpp rocm/vulkan,
+  project-maya) and deploying signed metadata (`InRelease`,
+  `Release.gpg`, `repomd.xml.asc`, `strixd-nightly.asc`;
+  `gpg --verify` reports Good signature for all three, fingerprint
+  `7F50FDB068975D3AE939DD353A519E42A0332B16`). All six runner nightly
+  pointers now target the newest release containing each target's
+  build. Watchdog run 51717262512 passed with tracking issue #50
+  closed. The `targets` dispatch input remains available for future
+  single-target verification (must dispatch on `main` so keyless
+  signing identity stays `refs/heads/main`).
