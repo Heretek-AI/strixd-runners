@@ -87,9 +87,11 @@ The recorded precondition is now met: S-16 signing is live and the
 Pages APT/RPM repository is GPG-signed (fingerprint
 `7F50FDB068975D3AE939DD353A519E42A0332B16`; `InRelease`, `Release.gpg`,
 `repomd.xml.asc` verified with good signatures). The Pages workflow
-authenticates the core `stable.json` channel manifest under the pinned
-cosign identity, verifies the core `.deb`/`.rpm` digests, mirrors them
-into the signed repository, and runs a parity check before deploy.
+discovers the latest stable core release, verifies `SHA256SUMS.txt`
+against the GitHub release API `sha256` digest, verifies the core
+`.deb`/`.rpm` against both `SHA256SUMS.txt` and the release API digest,
+mirrors them into the signed repository, and runs a parity check before
+deploy.
 
 `scripts/install.sh` is the signed one-line bootstrap (Debian/Ubuntu
 amd64 first; pinned key fingerprint; `signed-by` keyring, never
