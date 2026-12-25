@@ -40,6 +40,11 @@ on:
         type: boolean
         required: false
         default: false
+      targets:
+        description: "Optional comma-separated target ids to force-build (implies force for those ids; empty = normal change detection)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -65,12 +70,13 @@ jobs:
         id: detect
         env:
           FORCE_ALL: ${{ inputs.force_all }}
+          FORCE_TARGETS: ${{ inputs.targets }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           matrix="$(./scripts/check-upstream-changes.sh | jq -c .)"
-          if [ "${FORCE_ALL:-false}" = "true" ]; then
-            echo "::notice::force_all requested; emitting the full target matrix."
+          if [ "${FORCE_ALL:-false}" = "true" ] || [ -n "${FORCE_TARGETS:-}" ]; then
+            echo "::notice::force_all/targets requested; emitting the full target matrix."
             fetched='{}'
             while IFS= read -r repo; do
               [ -n "$repo" ] || continue
@@ -100,6 +106,27 @@ jobs:
                     rocm_version: ($rocm.version // null),
                     rocm_url: ($rocm.url // null),
                     rocm_filename: ($rocm.filename // null) } ]' runners.json)"
+          fi
+          if [ -n "${FORCE_TARGETS:-}" ]; then
+            if [ -z "$(printf '%s' "$FORCE_TARGETS" | tr -d '[:space:],')" ]; then
+              echo "ERROR: targets input contains no target ids" >&2
+              exit 1
+            fi
+            missing="$(printf '%s' "$matrix" | jq -r --arg raw "$FORCE_TARGETS" '
+              . as $m
+              | ($raw | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $ids
+              | $ids[] as $id
+              | select(([$m[].id] | index($id)) == null)
+              | $id')"
+            if [ -n "$missing" ]; then
+              echo "ERROR: unknown target id(s): $(printf '%s' "$missing" | tr '\n' ' ')" >&2
+              exit 1
+            fi
+            matrix="$(printf '%s' "$matrix" | jq -c --arg raw "$FORCE_TARGETS" '
+              . as $m
+              | ($raw | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $ids
+              | $m | map(select(.id as $id | $ids | index($id)))')"
+            echo "::notice::targets filter applied: $(printf '%s' "$matrix" | jq -c 'map(.id)')"
           fi
           # Single ROCm resolution (issue #6): if any rocm-gfx1151
           # matrix entry still carries a null version (the checker
