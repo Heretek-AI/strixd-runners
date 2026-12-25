@@ -46,9 +46,9 @@ def fail(message: str) -> "SystemExit":
 def _resolve_under(base: Path, raw: str, label: str) -> Path:
     root = base.resolve()
     candidate = Path(raw)
-    resolved = (candidate if candidate.is_absolute() else root / candidate).resolve()
-    if resolved != root and root not in resolved.parents:
-        raise ValueError(f"{label} escapes allowed root {root}: {raw}")
+    resolved = (root / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"{label} escapes {root}: {raw}")
     return resolved
 
 
