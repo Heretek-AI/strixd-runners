@@ -155,15 +155,23 @@ class AdmitOnboardingTests(unittest.TestCase):
         data = json.loads(ONBOARDING.read_text(encoding="utf-8"))
         self.assertIsInstance(data, list)
         for entry in data:
-            # W4-03: entries may carry an optional trailing
-            # `supports` block (copied verbatim on admission).
-            self.assertEqual(
-                list(entry.keys())[:5],
-                ["id", "engine", "upstream_repo", "configuration", "recipe_dir"],
+            # W4-03: entries carry exactly the five required keys,
+            # optionally followed by `supports` (copied verbatim on
+            # admission) — anything else is rejected at admission.
+            self.assertIn(
+                list(entry.keys()),
+                [
+                    ["id", "engine", "upstream_repo", "configuration", "recipe_dir"],
+                    [
+                        "id",
+                        "engine",
+                        "upstream_repo",
+                        "configuration",
+                        "recipe_dir",
+                        "supports",
+                    ],
+                ],
             )
-            self.assertLessEqual(len(entry.keys()), 6)
-            if "supports" in entry:
-                self.assertEqual(list(entry.keys())[5], "supports")
             recipe_dir = REPO_ROOT / entry["recipe_dir"]
             self.assertTrue((recipe_dir / "Dockerfile").is_file(), entry["id"])
             self.assertTrue((recipe_dir / "build.sh").is_file(), entry["id"])

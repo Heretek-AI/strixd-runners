@@ -140,7 +140,7 @@ class WaitForRocmBaseTests(unittest.TestCase):
         # so the base leg and every engine leg agree on the tag.
         workflow_text = "\n".join(lines)
         self.assertIn(
-            'map(if .configuration == "rocm-gfx1151" and .rocm_version == null',
+            'map(if (.configuration == "rocm-gfx1151" or .configuration == "rocm-gfx1151-npu") and .rocm_version == null',
             workflow_text,
         )
 

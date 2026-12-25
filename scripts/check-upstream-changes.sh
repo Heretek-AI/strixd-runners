@@ -251,7 +251,7 @@ while [ "$i" -lt "$runner_count" ]; do
   fi
 
   changed="$upstream_changed"
-  if [ "$configuration" = "rocm-gfx1151" ] && [ "$rocm_changed" = true ]; then
+  if { [ "$configuration" = "rocm-gfx1151" ] || [ "$configuration" = "rocm-gfx1151-npu" ]; } && [ "$rocm_changed" = true ]; then
     changed=true
   fi
 

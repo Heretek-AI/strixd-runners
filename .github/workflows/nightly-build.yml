@@ -147,7 +147,7 @@ jobs:
           # engine base-tag gate, and build.sh then all agree on
           # one tag; a resolver failure fails this job instead of
           # letting legs resolve divergent versions independently.
-          if printf '%s' "$matrix" | jq -e 'any(.[]; .configuration == "rocm-gfx1151" and .rocm_version == null)' >/dev/null; then
+          if printf '%s' "$matrix" | jq -e 'any(.[]; (.configuration == "rocm-gfx1151" or .configuration == "rocm-gfx1151-npu") and .rocm_version == null)' >/dev/null; then
             resolved_rocm_json="$(./scripts/resolve-rocm-nightly.sh gfx1151)"
             resolved_rocm_version="$(printf '%s' "$resolved_rocm_json" | jq -r '.version // empty')"
             resolved_rocm_url="$(printf '%s' "$resolved_rocm_json" | jq -r '.url // empty')"
@@ -155,7 +155,7 @@ jobs:
               echo "ERROR: ROCm resolver returned no version/url" >&2
               exit 1
             fi
-            matrix="$(printf '%s' "$matrix" | jq -c --arg version "$resolved_rocm_version" --arg url "$resolved_rocm_url" 'map(if .configuration == "rocm-gfx1151" and .rocm_version == null then .rocm_version = $version | .rocm_url = $url else . end)')"
+            matrix="$(printf '%s' "$matrix" | jq -c --arg version "$resolved_rocm_version" --arg url "$resolved_rocm_url" 'map(if (.configuration == "rocm-gfx1151" or .configuration == "rocm-gfx1151-npu") and .rocm_version == null then .rocm_version = $version | .rocm_url = $url else . end)')"
             echo "::notice::Stamped resolved ROCm ${resolved_rocm_version} onto rocm-gfx1151 matrix entries."
           fi
           count="$(printf '%s' "$matrix" | jq 'length')"
