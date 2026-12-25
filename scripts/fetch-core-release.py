@@ -131,18 +131,23 @@ def discover(out_dir_raw: str, repo: str, token: str) -> str:
     if not isinstance(payload, list):
         raise ValueError("GitHub releases API did not return an array")
     release = _pick_release(payload, repo)
-    tag = str(release["tag_name"])
+    tag, assets = _core_asset_map(release, repo)
     sums_asset = next(a for a in release["assets"] if a.get("name") == SUMS_NAME)
-    _download(
-        f"{DOWNLOAD_BASE}/{repo}/releases/download/{tag}/{SUMS_NAME}",
-        _resolve_under(out_dir, SUMS_NAME, "checksums"),
-        token,
+    sums_url = (
+        f"{DOWNLOAD_BASE}/{urllib.parse.quote(repo, safe='/')}/releases/download/"
+        f"{urllib.parse.quote(tag, safe='')}/{SUMS_NAME}"
     )
-    actual = hashlib.sha256((out_dir / SUMS_NAME).read_bytes()).hexdigest()
-    if actual != _api_digest(sums_asset):
-        raise ValueError(f"{SUMS_NAME}: sha256 {actual} != API digest")
+    downloads = [(SUMS_NAME, sums_url, _api_digest(sums_asset))]
+    downloads.extend((name, info[0], info[1]) for name, info in assets.items())
+    for name, url, expected in downloads:
+        destination = _resolve_under(out_dir, name, "release asset")
+        _download(url, destination, token)
+        actual = hashlib.sha256(destination.read_bytes()).hexdigest()
+        if actual != expected:
+            destination.unlink(missing_ok=True)
+            raise ValueError(f"{name}: sha256 {actual} != API digest {expected}")
     (out_dir / RELEASE_NAME).write_text(json.dumps(release), encoding="utf-8")
-    print(f"discovered core release {tag} ({repo}); checksums match API digest")
+    print(f"discovered core release {tag} ({repo}); all asset digests match API")
     return tag
 
 
@@ -203,12 +208,14 @@ def stage(source_dir_raw: str, pkg_dir_raw: str, repo: str, token: str) -> None:
             raise ValueError(
                 f"{name}: SHA256SUMS ({expected}) != API digest ({api_digest})"
             )
-        destination = _resolve_under(core_dir, name, "asset")
-        _download(url, destination, token)
-        actual = hashlib.sha256(destination.read_bytes()).hexdigest()
+        source = _resolve_under(source_dir, name, "staged source")
+        if not source.is_file():
+            raise ValueError(f"{name}: missing from discovered release assets")
+        actual = hashlib.sha256(source.read_bytes()).hexdigest()
         if actual != api_digest:
-            destination.unlink(missing_ok=True)
             raise ValueError(f"{name}: sha256 {actual} != API digest {api_digest}")
+        destination = _resolve_under(core_dir, name, "asset")
+        shutil.copyfile(source, destination)
         verified[f"url_{field}"] = url
         verified[f"sha256_{field}"] = actual
     (source_dir / VERIFIED_NAME).write_text(
