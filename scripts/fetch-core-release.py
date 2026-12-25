@@ -97,7 +97,7 @@ def _api_digest(asset: dict) -> str:
     return value
 
 
-def _pick_release(payload: list, repo: str, token: str) -> dict:
+def _pick_release(payload: list, repo: str) -> dict:
     for release in payload:
         if (
             not isinstance(release, dict)
@@ -130,7 +130,7 @@ def discover(out_dir_raw: str, repo: str, token: str) -> str:
     payload = _get_json(f"{API_BASE}/repos/{repo}/releases?{query}", token)
     if not isinstance(payload, list):
         raise ValueError("GitHub releases API did not return an array")
-    release = _pick_release(payload, repo, token)
+    release = _pick_release(payload, repo)
     tag = str(release["tag_name"])
     sums_asset = next(a for a in release["assets"] if a.get("name") == SUMS_NAME)
     _download(
@@ -176,7 +176,10 @@ def _core_asset_map(release: dict, repo: str) -> tuple[str, dict[str, tuple[str,
         asset = by_name.get(name)
         if asset is None:
             raise ValueError(f"release {tag} is missing asset {name}")
-        url = f"{DOWNLOAD_BASE}/{repo}/releases/download/{tag}/{name}"
+        safe_tag = urllib.parse.quote(tag, safe="")
+        safe_name = urllib.parse.quote(name, safe="")
+        safe_repo = urllib.parse.quote(repo, safe="/")
+        url = f"{DOWNLOAD_BASE}/{safe_repo}/releases/download/{safe_tag}/{safe_name}"
         result[name] = (url, _api_digest(asset))
     return tag, result
 
