@@ -140,6 +140,8 @@ class PublishRepoSigningTests(unittest.TestCase):
             gnupg_home.mkdir(mode=0o700)
             _gpg(
                 gnupg_home,
+                "--passphrase",
+                "",
                 "--quick-generate-key",
                 "Strixd Test Signer <signer@example.test>",
                 "rsa2048",
@@ -160,6 +162,8 @@ class PublishRepoSigningTests(unittest.TestCase):
             key_asc.write_text(
                 _gpg(
                     gnupg_home,
+                    "--passphrase",
+                    "",
                     "--armor",
                     "--export-secret-keys",
                     fingerprint,
