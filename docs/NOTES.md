@@ -1555,8 +1555,19 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   signature on each run and marks stale on failure.
 - **Verification:** tests cover core manifest discover/stage validation
   and tamper rejection, parity checks/tamper detection, signed install
-  files + signatures, and bootstrap static/dry-run behavior. Live Debian
-  install verification recorded below after deployment.
+  files + signatures, and bootstrap static/dry-run behavior. Live Pages
+  refresh run 51733991894 succeeded: signed repo now carries 8 packages
+  including `strixd 0.1.1` (core-strixd pool) plus `install.sh`,
+  `install.sh.asc`, `install.sh-<run_id>.sh(.asc)`, parity gate passed.
+  Live Debian 13 container verification: downloaded pinned key
+  (fingerprint `7F50FDB0…`), `gpgv` Good signature on `install.sh.asc` /
+  `install.sh`, `--dry-run` succeeded, real install fetched `strixd
+  0.1.1` from the signed InRelease repository (signed-by keyring; no
+  `[trusted=yes]`), `dpkg-query` shows `strixd 0.1.1 install ok
+  installed`. Note: core S-16 `stable.json` signing dispatch remains
+  blocked by GitHub immutable-release append (`HTTP 422`); the Pages
+  core mirror authenticates immutable assets via release API SHA-256
+  digests + `SHA256SUMS.txt` (documented above).
 ## S-43 wiring — confirmed identity, publication signing (2026-12-21)
 
 - Depth-0/user CONFIRMED the `docs/SIGNING.md` proposal as the
