@@ -158,26 +158,38 @@ def _header_errors(manifest: dict) -> tuple[str, list[str]]:
     return version, errors
 
 
+def _expected_assets(version: str) -> tuple[str, str]:
+    bare = version[1:]
+    return f"strixd_{bare}_amd64.deb", f"strixd_{bare}-1.x86_64.rpm"
+
+
+def _asset_errors(
+    manifest: dict, repo: str, version: str, deb_name: str, rpm_name: str
+) -> list[str]:
+    errors: list[str] = []
+    base = f"https://github.com/{repo}/releases/download/{version}"
+    if manifest.get("url_deb") != f"{base}/{deb_name}":
+        errors.append("url_deb mismatch")
+    if manifest.get("url_rpm") != f"{base}/{rpm_name}":
+        errors.append("url_rpm mismatch")
+    for field, name in (("sha256_deb", deb_name), ("sha256_rpm", rpm_name)):
+        digest = manifest.get(field)
+        if not isinstance(digest, str) or not HEX64_RE.fullmatch(digest):
+            errors.append(f"invalid {field}")
+        if not ASSET_RE.fullmatch(name):
+            errors.append(f"unsafe asset name: {name!r}")
+    return errors
+
+
 def _validate_manifest(manifest: object, repo: str) -> tuple[str, str, str]:
     if not isinstance(manifest, dict):
         raise ValueError("stable.json must be a JSON object")
     version, errors = _header_errors(manifest)
-    deb_name = rpm_name = ""
-    if version:
-        bare = version[1:]
-        deb_name = f"strixd_{bare}_amd64.deb"
-        rpm_name = f"strixd_{bare}-1.x86_64.rpm"
-        base = f"https://github.com/{repo}/releases/download/{version}"
-        if manifest.get("url_deb") != f"{base}/{deb_name}":
-            errors.append("url_deb mismatch")
-        if manifest.get("url_rpm") != f"{base}/{rpm_name}":
-            errors.append("url_rpm mismatch")
-        for field, name in (("sha256_deb", deb_name), ("sha256_rpm", rpm_name)):
-            digest = manifest.get(field)
-            if not isinstance(digest, str) or not HEX64_RE.fullmatch(digest):
-                errors.append(f"invalid {field}")
-            if not ASSET_RE.fullmatch(name):
-                errors.append(f"unsafe asset name: {name!r}")
+    if not version:
+        errors.append("version is required for asset checks")
+        raise ValueError("; ".join(errors))
+    deb_name, rpm_name = _expected_assets(version)
+    errors.extend(_asset_errors(manifest, repo, version, deb_name, rpm_name))
     if errors:
         raise ValueError("; ".join(errors))
     return version, deb_name, rpm_name

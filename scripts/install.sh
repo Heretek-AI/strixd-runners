@@ -46,7 +46,7 @@ Options:
 EOF
 }
 
-while [ "$#" -gt 0 ]; do
+while [[ "$#" -gt 0 ]]; do
   case "$1" in
   --dry-run)
     DRY_RUN=1
