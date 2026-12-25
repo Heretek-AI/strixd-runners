@@ -50,6 +50,15 @@ class LandingWiringTests(unittest.TestCase):
         self.assertIn("needs: [changes, build]", pages_block)
         self.assertNotIn("needs.publish", pages_block.split("steps:")[0])
 
+    def test_nightly_supports_target_filter_dispatch_input(self) -> None:
+        # Operational verification path: force-build only named targets
+        # from a main-ref workflow_dispatch (keeps OIDC identity main).
+        text = (WORKFLOWS / "nightly-build.yml").read_text(encoding="utf-8")
+        self.assertIn("      targets:\n", text)
+        self.assertIn("FORCE_TARGETS: ${{ inputs.targets }}", text)
+        self.assertIn("unknown target id(s)", text)
+        self.assertIn("targets filter applied", text)
+
     def test_pages_job_seeds_from_latest_release(self) -> None:
         text = (WORKFLOWS / "nightly-build.yml").read_text(encoding="utf-8")
         self.assertIn("Seed unchanged packages from latest release", text)
