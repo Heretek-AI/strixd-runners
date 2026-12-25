@@ -1524,15 +1524,18 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   public key `/strixd-nightly.asc`; verified with `gpg --verify` Good
   signatures). Secrets: `APT_GPG_PRIVATE_KEY` / `APT_GPG_PASSPHRASE`.
 - **Core package mirror + parity:** core `strixd` stable release
-  (`v0.1.1`, signed `stable.json` + bundle under pinned cosign identity
-  `https://github.com/Heretek-AI/strixd/.github/workflows/release.yml@refs/heads/main`)
-  is fetched by the Pages job: `scripts/fetch-core-release.py discover`
-  finds the latest stable core release and downloads the channel
-  manifest + bundle; the workflow runs `cosign verify-blob` before
-  `stage` parses `stable.json`; `stage` validates pinned fields/URLs,
-  downloads `.deb`/`.rpm`, verifies SHA-256 against `sha256_deb`/`sha256_rpm`,
-  and stages them under `PKG_DIR/core-strixd/` so the signed repo
-  publishes the core package alongside runner packages.
+  `v0.1.1` (first release published 2026-12-25 after fixing the release
+  workflow's stale Bun 1.3.14 pin to 1.4.4 for lockfile v2) is mirrored
+  by the Pages job: `scripts/fetch-core-release.py discover` selects the
+  newest stable release carrying `SHA256SUMS.txt`, verifies the
+  checksum file against the GitHub release API `sha256` digest and saves
+  `release.json`; `stage` validates the tag/asset names and API digests,
+  downloads `strixd_<ver>_amd64.deb` and `strixd_<ver>-1.x86_64.rpm`,
+  verifies each against BOTH `SHA256SUMS.txt` and the API digest, copies
+  them to `PKG_DIR/core-strixd/`, and writes `verified.json` for parity.
+  (Note: appending a signed S-16 channel manifest to an already-published
+  release is rejected by GitHub immutable releases; the mirror therefore
+  authenticates immutable release assets via API digests + SHA256SUMS.)
   `scripts/check-pages-parity.py` runs before upload and verifies every
   runner/rocm_base nightly package digest matches `runners.json`, core
   package digests match `stable.json`, APT `Packages` matches pool files,

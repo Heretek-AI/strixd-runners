@@ -133,9 +133,9 @@ class LandingWiringTests(unittest.TestCase):
         text = (WORKFLOWS / "nightly-build.yml").read_text(encoding="utf-8")
         pages = text.split("\n  pages:\n", 1)[1]
         self.assertIn("fetch-core-release.py discover", pages)
-        self.assertIn("cosign verify-blob", pages)
         self.assertIn("fetch-core-release.py stage", pages)
         self.assertIn("check-pages-parity.py", pages)
+        self.assertIn("core-release/verified.json", pages)
         self.assertIn("INSTALL_SCRIPT: scripts/install.sh", pages)
         self.assertIn("INSTALL_VERSION: ${{ github.run_id }}", pages)
 

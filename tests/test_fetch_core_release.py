@@ -18,28 +18,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "fetch-core-release.py"
 REPO = "Heretek-AI/strixd"
 VERSION = "v0.1.1"
-DEB = f"strixd_0.1.1_amd64.deb"
-RPM = f"strixd_0.1.1-1.x86_64.rpm"
+DEB = "strixd_0.1.1_amd64.deb"
+RPM = "strixd_0.1.1-1.x86_64.rpm"
 DEB_BYTES = b"core-deb"
 RPM_BYTES = b"core-rpm"
 
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-MANIFEST = {
-    "schema_version": 1,
-    "version": VERSION,
-    "channel": "stable",
-    "signer_identity": "https://github.com/Heretek-AI/strixd/.github/workflows/release.yml@refs/heads/main",
-    "signer_issuer": "https://token.actions.githubusercontent.com",
-    "url_deb": f"https://github.com/{REPO}/releases/download/{VERSION}/{DEB}",
-    "url_rpm": f"https://github.com/{REPO}/releases/download/{VERSION}/{RPM}",
-    "sha256_deb": _sha(DEB_BYTES),
-    "sha256_rpm": _sha(RPM_BYTES),
-    "min_schema_version": 7,
-}
 
 
 def _load_module() -> ModuleType:
@@ -53,33 +39,27 @@ def _load_module() -> ModuleType:
 
 class _Server:
     def __init__(self) -> None:
-        manifest_bytes = json.dumps(MANIFEST).encode("utf-8")
-        releases = [
-            {
-                "tag_name": "v0.2.0-rc.1",
-                "draft": False,
-                "prerelease": True,
-                "created_at": "2026-04-01T00:00:00Z",
-                "assets": [{"name": "stable.json"}, {"name": "stable.json.bundle"}],
-            },
-            {
-                "tag_name": VERSION,
-                "draft": False,
-                "prerelease": False,
-                "created_at": "2026-03-01T00:00:00Z",
-                "assets": [{"name": "stable.json"}, {"name": "stable.json.bundle"}],
-            },
-            {
-                "tag_name": "v0.1.0",
-                "draft": True,
-                "prerelease": False,
-                "created_at": "2026-02-01T00:00:00Z",
-                "assets": [{"name": "stable.json"}, {"name": "stable.json.bundle"}],
-            },
-        ]
+        sums = f"{_sha(DEB_BYTES)}  {DEB}\n{_sha(RPM_BYTES)}  {RPM}\n".encode()
+        release = {
+            "tag_name": VERSION,
+            "draft": False,
+            "prerelease": False,
+            "created_at": "2026-03-01T00:00:00Z",
+            "assets": [
+                {"name": "SHA256SUMS.txt", "digest": f"sha256:{_sha(sums)}"},
+                {"name": DEB, "digest": f"sha256:{_sha(DEB_BYTES)}"},
+                {"name": RPM, "digest": f"sha256:{_sha(RPM_BYTES)}"},
+            ],
+        }
+        prerelease = {
+            "tag_name": "v0.2.0-rc.1",
+            "draft": False,
+            "prerelease": True,
+            "created_at": "2026-04-01T00:00:00Z",
+            "assets": [{"name": "SHA256SUMS.txt", "digest": f"sha256:{_sha(sums)}"}],
+        }
         files = {
-            f"/{REPO}/releases/download/{VERSION}/stable.json": manifest_bytes,
-            f"/{REPO}/releases/download/{VERSION}/stable.json.bundle": b"{}",
+            f"/{REPO}/releases/download/{VERSION}/SHA256SUMS.txt": sums,
             f"/{REPO}/releases/download/{VERSION}/{DEB}": DEB_BYTES,
             f"/{REPO}/releases/download/{VERSION}/{RPM}": RPM_BYTES,
         }
@@ -91,7 +71,7 @@ class _Server:
             def do_GET(self) -> None:  # noqa: N802
                 path = self.path.split("?", 1)[0]
                 if path == f"/repos/{REPO}/releases":
-                    body = json.dumps(releases).encode()
+                    body = json.dumps([prerelease, release]).encode()
                 elif path in files:
                     body = files[path]
                 else:
@@ -126,7 +106,7 @@ def _tempdir(root: Path) -> tempfile.TemporaryDirectory[str]:
 
 
 class FetchCoreReleaseTests(unittest.TestCase):
-    def test_discover_and_stage_checks_manifest_and_digests(self) -> None:
+    def test_discover_and_stage_checks_api_digests_and_checksums(self) -> None:
         module = _load_module()
         root = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir())
         old = os.environ.get("RUNNER_TEMP")
@@ -139,16 +119,19 @@ class FetchCoreReleaseTests(unittest.TestCase):
                 pkg = Path(tmp) / "packages"
                 tag = module.discover(str(source), REPO, "")
                 self.assertEqual(tag, VERSION)
-                self.assertTrue((source / "stable.json").is_file())
-                self.assertTrue((source / "stable.json.bundle").is_file())
+                self.assertTrue((source / "SHA256SUMS.txt").is_file())
+                self.assertTrue((source / "release.json").is_file())
                 module.stage(str(source), str(pkg), REPO, "")
                 core = pkg / "core-strixd"
                 self.assertEqual((core / DEB).read_bytes(), DEB_BYTES)
                 self.assertEqual((core / RPM).read_bytes(), RPM_BYTES)
-                # Tampered manifest is refused before download.
-                manifest = json.loads((source / "stable.json").read_text())
-                manifest["sha256_deb"] = "0" * 64
-                (source / "stable.json").write_text(json.dumps(manifest))
+                verified = json.loads((source / "verified.json").read_text())
+                self.assertEqual(verified["sha256_deb"], _sha(DEB_BYTES))
+                self.assertEqual(verified["sha256_rpm"], _sha(RPM_BYTES))
+                # Tampered release API digest is refused.
+                release = json.loads((source / "release.json").read_text())
+                release["assets"][1]["digest"] = "sha256:" + "0" * 64
+                (source / "release.json").write_text(json.dumps(release))
                 os.environ["RUNNER_TEMP"] = tmp
                 with self.assertRaises(ValueError):
                     module.stage(str(source), str(pkg), REPO, "")
