@@ -1794,6 +1794,23 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   is now empty (gufo admitted); re-add an onboarding entry only for a
   future runner that cannot enter `runners.json` before its first
   green build.
+- **App landing verification follow-up (run 51709693148, 2026-12-25,
+  `targets=libosmos-rocm-gfx1151`):** single-target dispatch via the
+  new `targets` input built libosmos green (~10 min), signed and
+  published `nightly-20261225-51709693148`, and Page metadata steps
+  materialized/used/removed the GPG signing key and signed the
+  repository. The App token step failed with `Invalid keyData`: the
+  v3.5.0 upgrade commit had accidentally emitted literal
+  `${ vars.APP_ID }` / `${ secrets.APP_PRIVATE_KEY }` strings instead
+  of `${{ ... }}` expressions (a template-escaping regression), so the
+  action never received the key; additionally v3.5.0's
+  `universal-github-app-jwt` requires PKCS#8 PEM while GitHub App
+  downloads are typically PKCS#1 (`BEGIN RSA PRIVATE KEY`). Fixed by
+  restoring the expressions and adding a `Normalize GitHub App private
+  key (PKCS#8)` step (openssl `pkcs8 -topk8 -nocrypt` for PKCS#1,
+  pass-through for PKCS#8) before `create-github-app-token` in both
+  nightly and promote workflows; the normalized key is passed via
+  step output and temp files are removed immediately.
 - **App landing verification (run 51688450079, 2026-12-25, `force_all`):**
   all seven build legs succeeded (rocm base, llama-cpp vulkan/rocm,
   libosmos, project-maya, crucible-strix-halo, gufo); publish completed
