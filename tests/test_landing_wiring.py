@@ -59,10 +59,15 @@ class LandingWiringTests(unittest.TestCase):
         self.assertIn("unknown target id(s)", text)
         self.assertIn("targets filter applied", text)
 
-    def test_pages_job_seeds_from_latest_release(self) -> None:
+    def test_pages_job_seeds_from_latest_per_target_releases(self) -> None:
+        # Regression: seeding from only the single latest release drops
+        # targets absent from an incremental release; seed the newest
+        # complete pair per target while skipping the current matrix.
         text = (WORKFLOWS / "nightly-build.yml").read_text(encoding="utf-8")
-        self.assertIn("Seed unchanged packages from latest release", text)
-        self.assertIn("gh release download", text)
+        self.assertIn("Seed unchanged packages from per-target releases", text)
+        self.assertIn("python3 scripts/seed-pages-packages.py", text)
+        self.assertIn("MATRIX_JSON: ${{ needs.changes.outputs.matrix }}", text)
+        self.assertNotIn("Seed unchanged packages from latest release", text)
 
     def test_pages_upload_action_pins_nested_upload_artifact(self) -> None:
         # Regression (2026-12-24 run 51670139087): upload-pages-artifact v3
