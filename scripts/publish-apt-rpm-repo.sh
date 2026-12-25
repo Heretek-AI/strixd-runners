@@ -131,22 +131,23 @@ else
   die "neither createrepo_c nor createrepo found in PATH; install createrepo-c (e.g. 'sudo apt-get install -y createrepo-c') and re-run"
 fi
 
-if [ -n "$INSTALL_SCRIPT" ]; then
-  [ -f "$INSTALL_SCRIPT" ] || die "INSTALL_SCRIPT not found: $INSTALL_SCRIPT"
-  [ -n "$APT_GPG_KEY_FILE" ] || die "INSTALL_SCRIPT requires APT_GPG_KEY_FILE for signatures"
+if [[ -n "$INSTALL_SCRIPT" ]]; then
+  [[ -f "$INSTALL_SCRIPT" ]] || die "INSTALL_SCRIPT not found: $INSTALL_SCRIPT"
+  [[ -n "$APT_GPG_KEY_FILE" ]] || die "INSTALL_SCRIPT requires APT_GPG_KEY_FILE for signatures"
   case "$INSTALL_VERSION" in
     *[!A-Za-z0-9._-]* | "")
       die "INSTALL_VERSION must match [A-Za-z0-9._-]+: $INSTALL_VERSION"
       ;;
+    *) ;;
   esac
 fi
 
 gpg_bin=""
 gpg_home=""
 gpg_fpr=""
-if [ -n "$APT_GPG_KEY_FILE" ]; then
-  [ -f "$APT_GPG_KEY_FILE" ] || die "APT_GPG_KEY_FILE not found: $APT_GPG_KEY_FILE"
-  if [ -n "$APT_GPG_PASSPHRASE_FILE" ] && [ ! -f "$APT_GPG_PASSPHRASE_FILE" ]; then
+if [[ -n "$APT_GPG_KEY_FILE" ]]; then
+  [[ -f "$APT_GPG_KEY_FILE" ]] || die "APT_GPG_KEY_FILE not found: $APT_GPG_KEY_FILE"
+  if [[ -n "$APT_GPG_PASSPHRASE_FILE" ]] && [[ ! -f "$APT_GPG_PASSPHRASE_FILE" ]]; then
     die "APT_GPG_PASSPHRASE_FILE not found: $APT_GPG_PASSPHRASE_FILE"
   fi
   command -v gpg >/dev/null 2>&1 || die "gpg is required when APT_GPG_KEY_FILE is set"
@@ -158,7 +159,7 @@ if [ -n "$APT_GPG_KEY_FILE" ]; then
     || die "failed to import signing key from $APT_GPG_KEY_FILE"
   gpg_fpr="$(GNUPGHOME="$gpg_home" "$gpg_bin" --batch --with-colons --list-secret-keys 2>/dev/null \
     | awk -F: '$1 == "fpr" { print $10; exit }')"
-  [ -n "$gpg_fpr" ] || die "no secret signing key found in $APT_GPG_KEY_FILE"
+  [[ -n "$gpg_fpr" ]] || die "no secret signing key found in $APT_GPG_KEY_FILE"
 fi
 
 gpg_sign() {
@@ -346,7 +347,7 @@ for rel in paths:
     print(f" {digest.hexdigest()} {os.path.getsize(full):>16} {rel}")
 PYEOF
 
-if [ -n "$INSTALL_SCRIPT" ]; then
+if [[ -n "$INSTALL_SCRIPT" ]]; then
   install -m 0644 "$INSTALL_SCRIPT" "$OUT_DIR/install.sh"
   gpg_sign --armor --detach-sign --output "$OUT_DIR/install.sh.asc" "$OUT_DIR/install.sh"
   versioned_install="$OUT_DIR/install-$INSTALL_VERSION.sh"

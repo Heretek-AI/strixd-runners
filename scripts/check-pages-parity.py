@@ -92,16 +92,10 @@ def _parse_packages(text: str) -> list[dict[str, str]]:
     return stanzas
 
 
-def check(pages_dir: Path, runners_json: Path, core_manifest: Path) -> list[str]:
+def _check_runners(
+    manifest: dict, apt_files: dict[str, list[Path]]
+) -> list[str]:
     errors: list[str] = []
-    manifest = json.loads(runners_json.read_text(encoding="utf-8"))
-    core = json.loads(core_manifest.read_text(encoding="utf-8"))
-
-    apt_root = pages_dir / "apt"
-    rpm_root = pages_dir / "rpm"
-    apt_files = _index_by_basename(apt_root)
-    rpm_files = _index_by_basename(rpm_root)
-
     targets = []
     rocm_base = manifest.get("rocm_base")
     if isinstance(rocm_base, dict):
@@ -124,12 +118,15 @@ def check(pages_dir: Path, runners_json: Path, core_manifest: Path) -> list[str]
         candidates = apt_files.get(filename, [])
         if not candidates:
             errors.append(f"runner {name}: package missing from Pages pool: {filename}")
-            continue
-        if not any(_sha256(path) == expected_sha for path in candidates):
-            errors.append(
-                f"runner {name}: pool sha256 mismatch for {filename} (expected {expected_sha})"
-            )
+        elif not any(_sha256(path) == expected_sha for path in candidates):
+            errors.append(f"runner {name}: pool sha256 mismatch for {filename}")
+    return errors
 
+
+def _check_core(
+    core: dict, apt_files: dict[str, list[Path]], rpm_files: dict[str, list[Path]]
+) -> list[str]:
+    errors: list[str] = []
     for field, root_index, base in (
         ("sha256_deb", apt_files, "deb"),
         ("sha256_rpm", rpm_files, "rpm"),
@@ -146,55 +143,75 @@ def check(pages_dir: Path, runners_json: Path, core_manifest: Path) -> list[str]
             errors.append(f"core {base} missing from Pages pool: {filename}")
         elif not any(_sha256(path) == expected for path in candidates):
             errors.append(f"core {base} sha256 mismatch for {filename}")
+    return errors
 
-    dist_dir = apt_root / "dists" / "nightly"
+
+def _check_release(dist_dir: Path, apt_root: Path) -> list[str]:
+    errors: list[str] = []
     release_path = dist_dir / "Release"
     if not release_path.is_file():
-        errors.append("APT Release file missing")
-    else:
-        release_entries = _parse_release_sha256(
-            release_path.read_text(encoding="utf-8")
-        )
-        for rel, (digest, size) in sorted(release_entries.items()):
-            target = _resolve_under(dist_dir, rel, "Release entry")
-            if not target.is_file():
-                errors.append(f"Release references missing file: {rel}")
-            elif target.stat().st_size != size or _sha256(target) != digest:
-                errors.append(f"Release digest/size mismatch for {rel}")
-
+        return ["APT Release file missing"]
+    entries = _parse_release_sha256(release_path.read_text(encoding="utf-8"))
+    for rel, (digest, size) in sorted(entries.items()):
+        target = _resolve_under(dist_dir, rel, "Release entry")
+        if not target.is_file():
+            errors.append(f"Release references missing file: {rel}")
+        elif target.stat().st_size != size or _sha256(target) != digest:
+            errors.append(f"Release digest/size mismatch for {rel}")
     for arch_dir in sorted(dist_dir.glob("*/binary-*")):
-        packages_path = arch_dir / "Packages"
-        gz_path = arch_dir / "Packages.gz"
-        if not packages_path.is_file() or not gz_path.is_file():
-            errors.append(f"missing Packages/Packages.gz under {arch_dir}")
-            continue
-        packages_text = packages_path.read_text(encoding="utf-8")
-        try:
-            gz_text = gzip.decompress(gz_path.read_bytes()).decode("utf-8")
-        except OSError as exc:
-            errors.append(f"{gz_path}: invalid gzip: {exc}")
-            continue
-        if gz_text != packages_text:
-            errors.append(f"{gz_path}: decompressed bytes differ from Packages")
-        stanzas = _parse_packages(packages_text)
-        if not stanzas:
-            errors.append(f"{packages_path}: no package stanzas")
-        for stanza in stanzas:
-            pkg = stanza.get("package", "<unknown>")
-            filename = stanza.get("filename")
-            if not filename:
-                errors.append(f"Packages entry {pkg}: missing Filename")
-                continue
-            pool_file = _resolve_under(apt_root, filename, "Packages Filename")
-            if not pool_file.is_file():
-                errors.append(f"Packages entry {pkg}: pool file missing: {filename}")
-                continue
-            if stanza.get("sha256") != _sha256(pool_file):
-                errors.append(f"Packages entry {pkg}: SHA256 mismatch for {filename}")
-            if stanza.get("size") != str(pool_file.stat().st_size):
-                errors.append(f"Packages entry {pkg}: Size mismatch for {filename}")
-
+        errors.extend(_check_packages_dir(arch_dir, apt_root))
     return errors
+
+
+def _check_packages_dir(arch_dir: Path, apt_root: Path) -> list[str]:
+    errors: list[str] = []
+    packages_path = arch_dir / "Packages"
+    gz_path = arch_dir / "Packages.gz"
+    if not packages_path.is_file() or not gz_path.is_file():
+        return [f"missing Packages/Packages.gz under {arch_dir}"]
+    packages_text = packages_path.read_text(encoding="utf-8")
+    try:
+        gz_text = gzip.decompress(gz_path.read_bytes()).decode("utf-8")
+    except OSError as exc:
+        return [f"{gz_path}: invalid gzip: {exc}"]
+    if gz_text != packages_text:
+        errors.append(f"{gz_path}: decompressed bytes differ from Packages")
+    stanzas = _parse_packages(packages_text)
+    if not stanzas:
+        errors.append(f"{packages_path}: no package stanzas")
+    for stanza in stanzas:
+        errors.extend(_check_package_stanza(stanza, apt_root))
+    return errors
+
+
+def _check_package_stanza(stanza: dict[str, str], apt_root: Path) -> list[str]:
+    pkg = stanza.get("package", "<unknown>")
+    filename = stanza.get("filename")
+    if not filename:
+        return [f"Packages entry {pkg}: missing Filename"]
+    pool_file = _resolve_under(apt_root, filename, "Packages Filename")
+    if not pool_file.is_file():
+        return [f"Packages entry {pkg}: pool file missing: {filename}"]
+    errors: list[str] = []
+    if stanza.get("sha256") != _sha256(pool_file):
+        errors.append(f"Packages entry {pkg}: SHA256 mismatch for {filename}")
+    if stanza.get("size") != str(pool_file.stat().st_size):
+        errors.append(f"Packages entry {pkg}: Size mismatch for {filename}")
+    return errors
+
+
+def check(pages_dir: Path, runners_json: Path, core_manifest: Path) -> list[str]:
+    manifest = json.loads(runners_json.read_text(encoding="utf-8"))
+    core = json.loads(core_manifest.read_text(encoding="utf-8"))
+    apt_root = pages_dir / "apt"
+    apt_files = _index_by_basename(apt_root)
+    rpm_files = _index_by_basename(pages_dir / "rpm")
+    dist_dir = apt_root / "dists" / "nightly"
+    return (
+        _check_runners(manifest, apt_files)
+        + _check_core(core, apt_files, rpm_files)
+        + _check_release(dist_dir, apt_root)
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -215,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
         core_manifest = _resolve_under(temp_root, args.core_manifest, "CORE_MANIFEST")
         runners_json = _resolve_under(Path.cwd(), args.runners_json, "RUNNERS_JSON")
         errors = check(pages_dir, runners_json, core_manifest)
-    except (ValueError, OSError, json.JSONDecodeError) as exc:
+    except (ValueError, OSError) as exc:
         raise fail(str(exc)) from exc
     if errors:
         for error in errors:

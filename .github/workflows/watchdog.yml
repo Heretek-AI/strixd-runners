@@ -119,12 +119,11 @@ jobs:
           base="https://heretek-ai.github.io/strixd-runners"
           expected="7F50FDB068975D3AE939DD353A519E42A0332B16"
           result="verified"
-          if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 \
-              "$base/strixd-nightly.asc" -o "$tmp/key.asc" \
-            || ! curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 \
-              "$base/install.sh" -o "$tmp/install.sh" \
-            || ! curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 \
-              "$base/install.sh.asc" -o "$tmp/install.sh.asc"; then
+          proto='=https'
+          curl_opts=(-fsSL --proto "$proto" --proto-redir "$proto" --max-time 60)
+          if ! curl "${curl_opts[@]}" "$base/strixd-nightly.asc" -o "$tmp/key.asc" \
+            || ! curl "${curl_opts[@]}" "$base/install.sh" -o "$tmp/install.sh" \
+            || ! curl "${curl_opts[@]}" "$base/install.sh.asc" -o "$tmp/install.sh.asc"; then
             echo "::error::signed installer / public key fetch failed"
             result="failed"
           else

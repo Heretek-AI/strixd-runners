@@ -53,12 +53,12 @@ while [ "$#" -gt 0 ]; do
     shift
     ;;
   --channel)
-    [ "$#" -ge 2 ] || die "--channel requires a value"
+    [[ "$#" -ge 2 ]] || die "--channel requires a value"
     CHANNEL="$2"
     shift 2
     ;;
   --runner)
-    [ "$#" -ge 2 ] || die "--runner requires a value"
+    [[ "$#" -ge 2 ]] || die "--runner requires a value"
     RUNNER="$2"
     shift 2
     ;;
@@ -83,7 +83,7 @@ stable)
   ;;
 esac
 
-if [ -r /etc/os-release ]; then
+if [[ -r /etc/os-release ]]; then
   # shellcheck disable=SC1091
   . /etc/os-release
 else
@@ -99,7 +99,7 @@ x86_64) ;;
 esac
 
 PACKAGES=(strixd)
-if [ -n "$RUNNER" ]; then
+if [[ -n "$RUNNER" ]]; then
   case "$RUNNER" in
   libosmos) PACKAGES+=("strixd-runner-libosmos") ;;
   project-maya) PACKAGES+=("strixd-runner-project-maya") ;;
@@ -112,7 +112,7 @@ if [ -n "$RUNNER" ]; then
   esac
 fi
 
-if [ "$DRY_RUN" -eq 1 ]; then
+if [[ "$DRY_RUN" -eq 1 ]]; then
   cat <<EOF
 [dry-run] strixd signed bootstrap (no changes made)
   repository: ${REPO_URL}/apt ${CHANNEL} main (signed-by ${KEYRING})
@@ -125,13 +125,13 @@ EOF
   exit 0
 fi
 
-[ "$(id -u)" -eq 0 ] || die "must run as root (use: sudo bash install.sh)"
+[[ "$(id -u)" -eq 0 ]] || die "must run as root (use: sudo bash install.sh)"
 
 missing=()
 for cmd in apt-get curl gpg; do
   command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
 done
-if [ "${#missing[@]}" -gt 0 ]; then
+if [[ "${#missing[@]}" -gt 0 ]]; then
   DEBIAN_FRONTEND=noninteractive apt-get update -o Acquire::Retries=3
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates curl gnupg
@@ -148,7 +148,7 @@ curl_opts=(-fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2
 curl "${curl_opts[@]}" "${REPO_URL}/strixd-nightly.asc" -o "$tmp/key.asc"
 got_fpr="$(gpg --batch --with-colons --show-keys "$tmp/key.asc" 2>/dev/null |
   awk -F: '$1 == "fpr" { print $10; exit }')"
-[ "$got_fpr" = "$EXPECTED_KEY_FPR" ] || die \
+[[ "$got_fpr" == "$EXPECTED_KEY_FPR" ]] || die \
   "repository key fingerprint mismatch: got ${got_fpr:-none}, expected ${EXPECTED_KEY_FPR}"
 
 gpg --batch --yes --dearmor --output "$tmp/keyring.gpg" "$tmp/key.asc"

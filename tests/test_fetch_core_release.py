@@ -132,14 +132,16 @@ class FetchCoreReleaseTests(unittest.TestCase):
         old = os.environ.get("RUNNER_TEMP")
         with _tempdir(root) as tmp, _Server() as server:
             os.environ["RUNNER_TEMP"] = tmp
+            module.API_BASE = server.url
+            module.DOWNLOAD_BASE = server.url
             try:
                 source = Path(tmp) / "core-release"
                 pkg = Path(tmp) / "packages"
-                tag = module.discover(str(source), REPO, server.url, server.url, "")
+                tag = module.discover(str(source), REPO, "")
                 self.assertEqual(tag, VERSION)
                 self.assertTrue((source / "stable.json").is_file())
                 self.assertTrue((source / "stable.json.bundle").is_file())
-                module.stage(str(source), str(pkg), REPO, server.url, "")
+                module.stage(str(source), str(pkg), REPO, "")
                 core = pkg / "core-strixd"
                 self.assertEqual((core / DEB).read_bytes(), DEB_BYTES)
                 self.assertEqual((core / RPM).read_bytes(), RPM_BYTES)
@@ -149,7 +151,7 @@ class FetchCoreReleaseTests(unittest.TestCase):
                 (source / "stable.json").write_text(json.dumps(manifest))
                 os.environ["RUNNER_TEMP"] = tmp
                 with self.assertRaises(ValueError):
-                    module.stage(str(source), str(pkg), REPO, server.url, "")
+                    module.stage(str(source), str(pkg), REPO, "")
             finally:
                 if old is None:
                     os.environ.pop("RUNNER_TEMP", None)
