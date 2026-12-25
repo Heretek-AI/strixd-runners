@@ -1177,12 +1177,27 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   authenticate via the env-injected token in the push URL instead
   of persisted credentials.
 - `publish-apt-rpm-repo.sh` format decisions: APT layout
-  `apt/dists/nightly/{Release,InRelease,main/binary-<arch>/
+  `apt/dists/nightly/{Release,InRelease,Release.gpg,main/binary-<arch>/
   Packages[.gz]}` + `apt/pool/main/<files>` (copies; Pages serves
-  them directly). The `Release` is unsigned (`InRelease` is its
-  twin): no GPG key exists in CI yet, so apt clients must trust the
-  Pages origin (documented limitation; signing is a follow-up once
-  a key is provisioned). Scanner: `dpkg-scanpackages` when present
+  them directly). Repository metadata is GPG-signed when
+  `APT_GPG_KEY_FILE` is set: `InRelease` is the clearsigned
+  `Release`, `Release.gpg` is its detached signature, and the public
+  key is published at `/strixd-nightly.asc` (root); `rpm/repodata/
+  repomd.xml.asc` carries the detached repomd metadata signature.
+  The Pages workflow materializes repo secrets `APT_GPG_PRIVATE_KEY`
+  (+ optional `APT_GPG_PASSPHRASE`) to mode-0600 runner-temp files,
+  requires the key secret, passes only paths to the script, and
+  removes the material in an `if: always()` step. The script keeps a
+  loud-WARNING unsigned fallback for local/tests without a key;
+  Pages fails before output if the key is missing. Rotation: replace
+  the secrets; the next Pages publish re-signs and replaces the
+  published public key. The initial 2026-12-24 deployment was
+  unsigned while no key existed; signed from 2026-12-25 onward.
+  Provisioned signing key: RSA 4096 sign-only, fingerprint
+  `7F50FDB068975D3AE939DD353A519E42A0332B16` (expires 2029-12-24),
+  private key + passphrase stored only as repo secrets
+  `APT_GPG_PRIVATE_KEY` / `APT_GPG_PASSPHRASE` (passphrase-protected).
+  Scanner: `dpkg-scanpackages` when present
   (CI installs `dpkg-dev`), else a python3-stdlib fallback that
   opens the `ar` archive and reads `control.tar.*` — exercised
   locally this session (this host has neither `dpkg-scanpackages`
