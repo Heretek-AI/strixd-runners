@@ -106,6 +106,19 @@ class LandingWiringTests(unittest.TestCase):
         self.assertIn("Allow auto-merge", text)
         self.assertIn("allow_auto_merge", text)
 
+    def test_pages_job_signs_repository_with_gpg_secret(self) -> None:
+        # Signed APT/RPM repository: Pages materializes the GPG secret
+        # (never inline in the script invocation), passes file paths to
+        # the publisher, and always cleans the key material up.
+        text = (WORKFLOWS / "nightly-build.yml").read_text(encoding="utf-8")
+        pages = text.split("\n  pages:\n", 1)[1]
+        self.assertIn("sudo apt-get install -y -qq createrepo-c dpkg-dev gnupg", pages)
+        self.assertIn("APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}", pages)
+        self.assertIn("APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}", pages)
+        self.assertIn("APT_GPG_KEY_FILE: ${{ runner.temp }}/apt-signing-key.asc", pages)
+        self.assertIn("Remove APT/RPM signing key material", pages)
+        self.assertIn("if: always()", pages.split("Remove APT/RPM signing key material", 1)[1][:120])
+
     def test_landing_script_requires_app_token(self) -> None:
         script = (REPO_ROOT / "scripts" / "land-registry-change.sh").read_text(
             encoding="utf-8"

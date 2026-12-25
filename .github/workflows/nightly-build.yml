@@ -617,15 +617,40 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq createrepo-c dpkg-dev
+          sudo apt-get install -y -qq createrepo-c dpkg-dev gnupg
+
+      - name: Materialize APT/RPM signing key
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APT_GPG_PRIVATE_KEY" ]; then
+            echo "ERROR: APT_GPG_PRIVATE_KEY secret is required for signed APT/RPM publication" >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" > "$RUNNER_TEMP/apt-signing-key.asc"
+          if [ -n "$APT_GPG_PASSPHRASE" ]; then
+            printf '%s' "$APT_GPG_PASSPHRASE" > "$RUNNER_TEMP/apt-signing-passphrase"
+          fi
 
       - name: Generate APT/RPM metadata
         env:
           PKG_DIR: ${{ runner.temp }}/packages
           OUT_DIR: ${{ runner.temp }}/pages
+          APT_GPG_KEY_FILE: ${{ runner.temp }}/apt-signing-key.asc
+          APT_GPG_PASSPHRASE_FILE: ${{ runner.temp }}/apt-signing-passphrase
         run: |
           set -euo pipefail
+          if [ ! -f "$APT_GPG_PASSPHRASE_FILE" ]; then
+            unset APT_GPG_PASSPHRASE_FILE
+          fi
           ./scripts/publish-apt-rpm-repo.sh --pkg-dir "$PKG_DIR" --out-dir "$OUT_DIR"
+
+      - name: Remove APT/RPM signing key material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/apt-signing-key.asc" "$RUNNER_TEMP/apt-signing-passphrase"
 
       - name: Configure Pages
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5

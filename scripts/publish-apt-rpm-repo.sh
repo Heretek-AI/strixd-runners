@@ -4,10 +4,12 @@
 # workflow; see docs/NOTES.md R6 for format decisions).
 #
 # Layout produced under OUT_DIR:
-#   <out>/apt/dists/nightly/InRelease        (signed-style Release;
-#                                             unsigned: GPG signing keys
-#                                             are not available in CI)
+#   <out>/strixd-nightly.asc                 (GPG public key when signed)
+#   <out>/apt/dists/nightly/InRelease        (GPG clearsigned Release
+#                                             when APT_GPG_KEY_FILE is set;
+#                                             unsigned fallback otherwise)
 #   <out>/apt/dists/nightly/Release
+#   <out>/apt/dists/nightly/Release.gpg      (detached signature when signed)
 #   <out>/apt/dists/nightly/main/binary-amd64/Packages
 #   <out>/apt/dists/nightly/main/binary-amd64/Packages.gz
 #   <out>/apt/dists/nightly/main/binary-arm64/Packages[.gz]  (if any)
@@ -16,6 +18,7 @@
 #                                             from distinct targets /
 #                                             configurations survive)
 #   <out>/rpm/repodata/repomd.xml
+#   <out>/rpm/repodata/repomd.xml.asc        (detached signature when signed)
 #   <out>/rpm/repodata/<hash>-primary.xml.gz
 #   <out>/rpm/<id>/<filename>                (copies, per-target dirs)
 # The <out> root also gets an index.html landing page.
@@ -36,7 +39,12 @@
 #                                [--help]
 # Environment: PKG_DIR, OUT_DIR, APT_SUITE (default: nightly),
 # APT_COMPONENT (default: main), REPO_DATE (default: now, UTC,
-# RFC 2822 — override for reproducible local tests).
+# RFC 2822 — override for reproducible local tests),
+# APT_GPG_KEY_FILE (path to an ASCII-armored private signing key; when
+# set, Release becomes a clearsigned InRelease + detached Release.gpg,
+# repomd.xml gets repomd.xml.asc, and the public key is exported to
+# <out>/strixd-nightly.asc), APT_GPG_PASSPHRASE_FILE (optional
+# passphrase file for a protected key).
 set -euo pipefail
 
 PKG_DIR="${PKG_DIR:-}"
@@ -44,6 +52,8 @@ OUT_DIR="${OUT_DIR:-}"
 APT_SUITE="${APT_SUITE:-nightly}"
 APT_COMPONENT="${APT_COMPONENT:-main}"
 REPO_DATE="${REPO_DATE:-}"
+APT_GPG_KEY_FILE="${APT_GPG_KEY_FILE:-}"
+APT_GPG_PASSPHRASE_FILE="${APT_GPG_PASSPHRASE_FILE:-}"
 
 usage() {
   cat <<'EOF'
@@ -53,7 +63,9 @@ Generates APT (Packages[.gz] + Release) and RPM (repodata) metadata
 for all .deb/.rpm files under --pkg-dir into --out-dir.
 
 Environment: PKG_DIR, OUT_DIR, APT_SUITE (default: nightly),
-APT_COMPONENT (default: main), REPO_DATE (override Date header).
+APT_COMPONENT (default: main), REPO_DATE (override Date header),
+APT_GPG_KEY_FILE (private signing key; enables signed APT/RPM metadata),
+APT_GPG_PASSPHRASE_FILE (optional passphrase file).
 EOF
 }
 
@@ -114,6 +126,34 @@ else
   die "neither createrepo_c nor createrepo found in PATH; install createrepo-c (e.g. 'sudo apt-get install -y createrepo-c') and re-run"
 fi
 
+gpg_bin=""
+gpg_home=""
+gpg_fpr=""
+if [ -n "$APT_GPG_KEY_FILE" ]; then
+  [ -f "$APT_GPG_KEY_FILE" ] || die "APT_GPG_KEY_FILE not found: $APT_GPG_KEY_FILE"
+  if [ -n "$APT_GPG_PASSPHRASE_FILE" ] && [ ! -f "$APT_GPG_PASSPHRASE_FILE" ]; then
+    die "APT_GPG_PASSPHRASE_FILE not found: $APT_GPG_PASSPHRASE_FILE"
+  fi
+  command -v gpg >/dev/null 2>&1 || die "gpg is required when APT_GPG_KEY_FILE is set"
+  gpg_bin="$(command -v gpg)"
+  gpg_home="$(mktemp -d)"
+  chmod 700 "$gpg_home"
+  trap 'if [ -n "$gpg_home" ]; then rm -rf "$gpg_home"; fi' EXIT
+  GNUPGHOME="$gpg_home" "$gpg_bin" --batch --quiet --import "$APT_GPG_KEY_FILE" \
+    || die "failed to import signing key from $APT_GPG_KEY_FILE"
+  gpg_fpr="$(GNUPGHOME="$gpg_home" "$gpg_bin" --batch --with-colons --list-secret-keys 2>/dev/null \
+    | awk -F: '$1 == "fpr" { print $10; exit }')"
+  [ -n "$gpg_fpr" ] || die "no secret signing key found in $APT_GPG_KEY_FILE"
+fi
+
+gpg_sign() {
+  local -a args=(--batch --yes --no-tty --pinentry-mode loopback --local-user "$gpg_fpr" --digest-algo SHA256)
+  if [ -n "$APT_GPG_PASSPHRASE_FILE" ]; then
+    args+=(--passphrase-file "$APT_GPG_PASSPHRASE_FILE")
+  fi
+  GNUPGHOME="$gpg_home" "$gpg_bin" "${args[@]}" "$@"
+}
+
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd -- "$OUT_DIR" && pwd)"
 
@@ -138,6 +178,9 @@ stage_packages rpm "$RPM_OUT"
 
 "$createrepo_bin" --quiet "$RPM_OUT"
 [ -f "$RPM_OUT/repodata/repomd.xml" ] || die "createrepo did not produce repodata/repomd.xml under $RPM_OUT"
+if [ -n "$APT_GPG_KEY_FILE" ]; then
+  gpg_sign --armor --detach-sign --output "$RPM_OUT/repodata/repomd.xml.asc" "$RPM_OUT/repodata/repomd.xml"
+fi
 
 # --- APT metadata ---
 APT_OUT="$OUT_DIR/apt"
@@ -288,14 +331,52 @@ for rel in paths:
     print(f" {digest.hexdigest()} {os.path.getsize(full):>16} {rel}")
 PYEOF
 
-# InRelease is the unsigned twin of Release for Pages hosting.
-# Plain apt REJECTS an unsigned repository ("not signed"); clients
-# must opt in with [trusted=yes] (see the index.html instructions
-# below) until a GPG signing key is provisioned.
-cp -f "$RELEASE" "$DIST_DIR/InRelease"
+if [ -n "$APT_GPG_KEY_FILE" ]; then
+  # Signed repository: InRelease is the clearsigned Release (what
+  # modern apt consumes), Release.gpg the detached signature for
+  # older clients, and the public key is published at the repo root.
+  gpg_sign --clearsign --output "$DIST_DIR/InRelease" "$RELEASE"
+  gpg_sign --armor --detach-sign --output "$DIST_DIR/Release.gpg" "$RELEASE"
+  GNUPGHOME="$gpg_home" "$gpg_bin" --batch --armor --export "$gpg_fpr" \
+    > "$OUT_DIR/strixd-nightly.asc"
+  chmod 0644 "$OUT_DIR/strixd-nightly.asc"
+else
+  # Unsigned fallback (local/tests without a signing key): InRelease is
+  # the unsigned twin of Release. Plain apt REJECTS this ("not signed");
+  # clients must opt in with [trusted=yes] until a key is configured.
+  cp -f "$RELEASE" "$DIST_DIR/InRelease"
+fi
 
 # Landing page (deterministic; no timestamps beyond REPO_DATE).
-cat >"$OUT_DIR/index.html" <<EOF
+if [ -n "$APT_GPG_KEY_FILE" ]; then
+  cat >"$OUT_DIR/index.html" <<EOF
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>strixd nightly repository</title></head>
+<body>
+<h1>strixd nightly repository</h1>
+<p>Generated: $REPO_DATE</p>
+<p>APT (GPG-signed; signing key fingerprint <code>$gpg_fpr</code>):</p>
+<pre>
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://heretek-ai.github.io/strixd-runners/strixd-nightly.asc | sudo gpg --dearmor -o /etc/apt/keyrings/strixd-nightly.gpg
+echo "deb [signed-by=/etc/apt/keyrings/strixd-nightly.gpg] https://heretek-ai.github.io/strixd-runners/apt nightly main" | sudo tee /etc/apt/sources.list.d/strixd.list
+</pre>
+<p>RPM (signed repomd metadata at <code>repodata/repomd.xml.asc</code>):</p>
+<pre>
+[strixd-nightly]
+name=strixd nightly
+baseurl=https://heretek-ai.github.io/strixd-runners/rpm/
+enabled=1
+gpgcheck=0
+repo_gpgcheck=1
+gpgkey=https://heretek-ai.github.io/strixd-runners/strixd-nightly.asc
+</pre>
+</body>
+</html>
+EOF
+else
+  cat >"$OUT_DIR/index.html" <<EOF
 <!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><title>strixd nightly repository</title></head>
@@ -308,6 +389,12 @@ cat >"$OUT_DIR/index.html" <<EOF
 </body>
 </html>
 EOF
+fi
 
+if [ -n "$APT_GPG_KEY_FILE" ]; then
+  printf 'APT/RPM metadata signed with key %s\n' "$gpg_fpr"
+else
+  printf 'WARNING: APT_GPG_KEY_FILE not set; generated UNSIGNED APT/RPM metadata\n' >&2
+fi
 printf 'APT repo written to %s (suite=%s, arch=%s)\n' "$APT_OUT" "$APT_SUITE" "$arch_list"
 printf 'RPM repo written to %s (createrepo: %s)\n' "$RPM_OUT" "$createrepo_bin"
