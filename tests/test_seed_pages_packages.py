@@ -82,7 +82,8 @@ MANIFEST = {
 
 def _load_module() -> ModuleType:
     spec = importlib.util.spec_from_file_location("seed_pages_packages", SCRIPT)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -137,10 +138,16 @@ class _ApiServer:
         self.server.server_close()
 
 
+def _temp_dir() -> tempfile.TemporaryDirectory[str]:
+    root = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir())
+    root.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(dir=root)
+
+
 class SeedPagesPackagesTests(unittest.TestCase):
     def test_seeds_latest_complete_pair_per_target_skipping_matrix(self) -> None:
         module = _load_module()
-        with tempfile.TemporaryDirectory() as tmp, _ApiServer() as api:
+        with _temp_dir() as tmp, _ApiServer() as api:
             root = Path(tmp)
             pkg_dir = root / "packages"
             seeded = module.seed(
@@ -196,7 +203,7 @@ class SeedPagesPackagesTests(unittest.TestCase):
 
     def test_skips_http_when_every_target_is_in_matrix(self) -> None:
         module = _load_module()
-        with tempfile.TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             pkg_dir = Path(tmp) / "packages"
             seeded = module.seed(
                 MANIFEST,
