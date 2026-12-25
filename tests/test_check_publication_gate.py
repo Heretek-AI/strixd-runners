@@ -143,6 +143,18 @@ class PublicationGateTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unique", result.stderr)
 
+    def test_supports_accel_token_passes(self) -> None:
+        # W4-03: additive accel floor token validates.
+        supports = {"draft_kinds": [], "min_build": None, "accel": "accel0"}
+        result = self.run_gate(self.full_manifest(supports=supports))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_supports_bad_accel_fails(self) -> None:
+        for bad in ["", " ", "has space", "trail ", 0, True]:
+            result = self.run_gate(manifest([entry(supports={"accel": bad})]))
+            self.assertEqual(result.returncode, 1, f"accel={bad!r} must fail")
+            self.assertIn("supports.accel", result.stderr)
+
     def test_verified_mismatch_fails(self) -> None:
         result = self.run_gate(
             manifest(

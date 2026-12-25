@@ -30,7 +30,7 @@ from pathlib import Path
 
 REQUIRED_FIELDS = ("id", "engine", "upstream_repo", "configuration", "recipe_dir")
 ENTRY_KEYS = ("id", "engine", "upstream_repo", "configuration", "recipe_dir")
-SUPPORTS_KEYS = {"draft_kinds", "min_build"}
+SUPPORTS_KEYS = {"draft_kinds", "min_build", "accel"}
 
 
 def die(message: str) -> "SystemExit":
@@ -92,7 +92,7 @@ def _validate_entry(raw: object, label: str) -> dict:
     if supports is not None:
         if not isinstance(supports, dict) or set(supports) - SUPPORTS_KEYS:
             raise die(
-                f"{label}: supports must be an object with draft_kinds/min_build only"
+                f"{label}: supports must be an object with draft_kinds/min_build/accel only"
             )
     return raw
 

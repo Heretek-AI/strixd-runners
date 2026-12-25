@@ -1,1 +1,14 @@
-[]
+[
+  {
+    "id": "gufo-rocm-gfx1151-npu",
+    "engine": "gufo",
+    "upstream_repo": "gufo-org/gufo",
+    "configuration": "rocm-gfx1151-npu",
+    "recipe_dir": "runners/gufo",
+    "supports": {
+      "draft_kinds": [],
+      "min_build": null,
+      "accel": "accel0"
+    }
+  }
+]

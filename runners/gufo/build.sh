@@ -7,15 +7,20 @@
 #                installed under /opt/strixd/runners/gufo/bin)
 # The packages depend on strixd-rocm-nightly-gfx1151 (the HIP Engine
 # gufo runs against the ROCm nightly base).
-# Upstream has no Vulkan path (verified in docs/NOTES.md, R4), so the
-# only configuration is rocm-gfx1151; --configuration vulkan is
-# rejected rather than packaging a fabricated Vulkan build.
+# Upstream has no Vulkan path (verified in docs/NOTES.md, R4).
+# Configurations: rocm-gfx1151 (default) and rocm-gfx1151-npu (W4-03,
+# U-1 a2): the SAME image/packages — the configuration name is the
+# selection identity for the explicit-only NPU runner entry
+# (supports.accel floor in runners.json), never a different build.
+# --configuration vulkan is rejected rather than packaging a
+# fabricated Vulkan build.
 # See docs/NOTES.md for the verified upstream CMake flags and the
 # nfpm env-expansion gotcha that is why an effective nfpm config is
 # rendered before packaging.
 #
 # Environment:
-#   CONFIGURATION        rocm-gfx1151 (default; the only configuration)
+#   CONFIGURATION        rocm-gfx1151 (default) or rocm-gfx1151-npu
+#                        (same build; NPU selection identity, W4-03)
 #   UPSTREAM_REF         gufo branch/tag to build (default: HEAD)
 #   RUNNER_VERSION       Runner version override (see --help for rules)
 #   ROCM_ARCH            target arch for the resolver (default: gfx1151)
@@ -86,8 +91,10 @@ libloom_text_embed.so for Loom): upstream has no Vulkan path, so
 there is no vulkan configuration.
 
 Options:
-  --configuration <name>  rocm-gfx1151 (the only supported configuration;
-                          vulkan is rejected: upstream has no Vulkan build)
+  --configuration <name>  rocm-gfx1151 (default) or rocm-gfx1151-npu
+                          (identical build; the -npu name is the
+                          explicit-only NPU selection identity).
+                          vulkan is rejected: upstream has no Vulkan build
   --upstream-ref <ref>    gufo branch/tag to build (default: HEAD)
   --runner-version <v>    Runner version (see version rules below)
   --rocm-version <v>      ROCm version selecting the base image tag
@@ -319,9 +326,9 @@ if [ "$push" = true ] && [ "$skip_oci" = true ]; then
 fi
 
 case "$CONFIGURATION" in
-rocm-gfx1151) ;;
-vulkan) die "unknown configuration: vulkan (gufo has no Vulkan build upstream; only rocm-gfx1151 is supported)" ;;
-*) die "unknown configuration: $CONFIGURATION (expected rocm-gfx1151)" ;;
+rocm-gfx1151 | rocm-gfx1151-npu) ;;
+vulkan) die "unknown configuration: vulkan (gufo has no Vulkan build upstream; supported: rocm-gfx1151, rocm-gfx1151-npu)" ;;
+*) die "unknown configuration: $CONFIGURATION (expected rocm-gfx1151 or rocm-gfx1151-npu)" ;;
 esac
 
 if [ -n "$UPSTREAM_REF" ]; then
@@ -402,7 +409,7 @@ if [ -z "$IMAGE_TAG" ]; then
   # The default tag carries the configuration suffix so builds never
   # share a tag with another Engine's Runner of the same version.
   bare_tag="$(printf '%s' "$RUNNER_VERSION" | sed -E 's/[^A-Za-z0-9._-]+/-/g')"
-  IMAGE_TAG="$(printf '%s-rocm-gfx1151' "$bare_tag")"
+  IMAGE_TAG="$(printf '%s-%s' "$bare_tag" "$CONFIGURATION")"
 fi
 if [ "$skip_oci" = false ]; then
   [[ "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || die "invalid OCI IMAGE_TAG: $IMAGE_TAG"

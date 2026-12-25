@@ -282,7 +282,7 @@ jobs:
           # otherwise die at FROM resolution). When the base leg is
           # not part of this run's matrix, probe once and fail fast
           # (a rerun with force_all includes the base leg).
-          if [ "$CONFIGURATION" = "rocm-gfx1151" ]; then
+          if [ "$CONFIGURATION" = "rocm-gfx1151" ] || [ "$CONFIGURATION" = "rocm-gfx1151-npu" ]; then
             rocm_version_for_wait="${ROCM_VERSION_MATRIX:-}"
             if [ -z "$rocm_version_for_wait" ]; then
               rocm_version_for_wait="$(./scripts/resolve-rocm-nightly.sh gfx1151 | jq -r '.version // empty')"
@@ -302,6 +302,9 @@ jobs:
           fi
 
           # Engine runners: upstream ref = latest tag if any, else HEAD sha.
+          # (gufo's rocm-gfx1151-npu configuration builds the same
+          # image on the same base; its base wait keys off ENGINE
+          # below, not the configuration string.)
           upstream_ref="${UPSTREAM_TAG:-}"
           [ -n "$upstream_ref" ] || upstream_ref="${UPSTREAM_SHA:-}"
           [ -n "$upstream_ref" ] || { echo "ERROR: no upstream ref for ${TARGET_ID}" >&2; exit 1; }
@@ -325,7 +328,7 @@ jobs:
           build_args=(--upstream-ref "$upstream_ref"
             --runner-version "$derived_version"
             --output-dir "$out_dir" --push)
-          if [ "$CONFIGURATION" = "rocm-gfx1151" ] \
+          if { [ "$CONFIGURATION" = "rocm-gfx1151" ] || [ "$CONFIGURATION" = "rocm-gfx1151-npu" ]; } \
             && [ -n "${ROCM_VERSION_MATRIX:-}" ]; then
             build_args+=(--rocm-version "$ROCM_VERSION_MATRIX")
           fi
