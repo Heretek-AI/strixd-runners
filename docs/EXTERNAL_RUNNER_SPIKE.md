@@ -81,16 +81,22 @@ Rules proposed with it:
    engine ids? (Recommendation: enum variant per adopted vendor
    Engine, matching the closed-enum discipline.)
 
-## S-76 disposition (signed one-line bootstrap) — deferred
+## S-76 disposition (signed one-line bootstrap) — implemented 2026-12-25
 
-Recorded here and on issue #19: **deferred until S-16 signing
-(strixd#41) and a signed core APT/RPM repository exist.** Today
-the Pages APT repo is explicitly unsigned (`InRelease` is the
-unsigned twin of `Release`; the index instructs
-`apt … [trusted=yes]`, which plain apt would otherwise reject),
-and no cosign-signed channel manifest exists in core. Building
-a `curl | sudo bash` bootstrap now would hard-code trust in an
-unsigned mirror ecosystem (mirror + parity + watchdog trio) with
-nothing to authenticate against. Preferred path remains
-`apt install strixd` from a signed repository once S-16 lands;
-revisit S-76 only with a security review at that point.
+The recorded precondition is now met: S-16 signing is live and the
+Pages APT/RPM repository is GPG-signed (fingerprint
+`7F50FDB068975D3AE939DD353A519E42A0332B16`; `InRelease`, `Release.gpg`,
+`repomd.xml.asc` verified with good signatures). The Pages workflow
+authenticates the core `stable.json` channel manifest under the pinned
+cosign identity, verifies the core `.deb`/`.rpm` digests, mirrors them
+into the signed repository, and runs a parity check before deploy.
+
+`scripts/install.sh` is the signed one-line bootstrap (Debian/Ubuntu
+amd64 first; pinned key fingerprint; `signed-by` keyring, never
+`[trusted=yes]`; `--dry-run`, `--runner`). It installs `strixd` via
+`apt-get install` from the signed repository. `install.sh`,
+`install.sh.asc`, and versioned copies are published; the watchdog
+verifies the key fingerprint and installer signature. Scope decisions:
+Debian/Ubuntu amd64 APT first, core `strixd` package by default with
+optional runner, single signed `nightly` suite (RPM repo metadata signed
+for metadata-verified clients). See `docs/NOTES.md` S-76.

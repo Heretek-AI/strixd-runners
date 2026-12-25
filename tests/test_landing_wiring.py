@@ -129,6 +129,23 @@ class LandingWiringTests(unittest.TestCase):
         self.assertIn("Allow auto-merge", text)
         self.assertIn("allow_auto_merge", text)
 
+    def test_pages_job_fetches_authenticated_core_release_and_checks_parity(self) -> None:
+        text = (WORKFLOWS / "nightly-build.yml").read_text(encoding="utf-8")
+        pages = text.split("\n  pages:\n", 1)[1]
+        self.assertIn("fetch-core-release.py discover", pages)
+        self.assertIn("cosign verify-blob", pages)
+        self.assertIn("fetch-core-release.py stage", pages)
+        self.assertIn("check-pages-parity.py", pages)
+        self.assertIn("INSTALL_SCRIPT: scripts/install.sh", pages)
+        self.assertIn("INSTALL_VERSION: ${{ github.run_id }}", pages)
+
+    def test_watchdog_verifies_signed_installer_and_key(self) -> None:
+        text = (WORKFLOWS / "watchdog.yml").read_text(encoding="utf-8")
+        self.assertIn("Verify signed installer and public key", text)
+        self.assertIn("7F50FDB068975D3AE939DD353A519E42A0332B16", text)
+        self.assertIn("INSTALLER_RESULT: ${{ steps.installer.outputs.result }}", text)
+        self.assertIn('"${INSTALLER_RESULT:-}" = "failed"', text)
+
     def test_pages_job_signs_repository_with_gpg_secret(self) -> None:
         # Signed APT/RPM repository: Pages materializes the GPG secret
         # (never inline in the script invocation), passes file paths to

@@ -668,6 +668,62 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq createrepo-c dpkg-dev gnupg
 
+      - name: Install cosign 3.1.7 (SHA-256 verified)
+        env:
+          COSIGN_VERSION: "3.1.7"
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64)
+              asset="cosign-linux-amd64"
+              sum="51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe"
+              ;;
+            aarch64 | arm64)
+              asset="cosign-linux-arm64"
+              sum="c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977"
+              ;;
+            *)
+              echo "ERROR: unsupported architecture: $arch" >&2
+              exit 1
+              ;;
+          esac
+          url="https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/${asset}"
+          tmp="$(mktemp -d)"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 \
+            -o "$tmp/cosign" "$url"
+          printf '%s  %s\n' "$sum" "$tmp/cosign" | sha256sum -c -
+          sudo install -m 0755 "$tmp/cosign" /usr/local/bin/cosign
+          cosign version >/dev/null && echo "cosign ${COSIGN_VERSION} installed"
+
+      - name: Discover core stable release manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_RELEASE_DIR: ${{ runner.temp }}/core-release
+        run: |
+          set -euo pipefail
+          python3 scripts/fetch-core-release.py discover --out-dir "$CORE_RELEASE_DIR"
+
+      - name: Authenticate core stable channel manifest (cosign keyless)
+        env:
+          CORE_RELEASE_DIR: ${{ runner.temp }}/core-release
+        run: |
+          set -euo pipefail
+          cosign verify-blob --bundle "$CORE_RELEASE_DIR/stable.json.bundle" \
+            --certificate-identity 'https://github.com/Heretek-AI/strixd/.github/workflows/release.yml@refs/heads/main' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$CORE_RELEASE_DIR/stable.json"
+
+      - name: Stage authenticated core packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PKG_DIR: ${{ runner.temp }}/packages
+          CORE_RELEASE_DIR: ${{ runner.temp }}/core-release
+        run: |
+          set -euo pipefail
+          python3 scripts/fetch-core-release.py stage \
+            --source-dir "$CORE_RELEASE_DIR" --pkg-dir "$PKG_DIR"
+
       - name: Materialize APT/RPM signing key
         env:
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
@@ -690,12 +746,23 @@ jobs:
           OUT_DIR: ${{ runner.temp }}/pages
           APT_GPG_KEY_FILE: ${{ runner.temp }}/apt-signing-key.asc
           APT_GPG_PASSPHRASE_FILE: ${{ runner.temp }}/apt-signing-passphrase
+          INSTALL_SCRIPT: scripts/install.sh
+          INSTALL_VERSION: ${{ github.run_id }}
         run: |
           set -euo pipefail
           if [ ! -f "$APT_GPG_PASSPHRASE_FILE" ]; then
             unset APT_GPG_PASSPHRASE_FILE
           fi
           ./scripts/publish-apt-rpm-repo.sh --pkg-dir "$PKG_DIR" --out-dir "$OUT_DIR"
+
+      - name: Check Pages repository parity
+        env:
+          PAGES_DIR: ${{ runner.temp }}/pages
+          RUNNERS_JSON: runners.json
+          CORE_MANIFEST: ${{ runner.temp }}/core-release/stable.json
+        run: |
+          set -euo pipefail
+          python3 scripts/check-pages-parity.py
 
       - name: Remove APT/RPM signing key material
         if: always()

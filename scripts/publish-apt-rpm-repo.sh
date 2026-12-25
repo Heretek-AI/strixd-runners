@@ -54,6 +54,8 @@ APT_COMPONENT="${APT_COMPONENT:-main}"
 REPO_DATE="${REPO_DATE:-}"
 APT_GPG_KEY_FILE="${APT_GPG_KEY_FILE:-}"
 APT_GPG_PASSPHRASE_FILE="${APT_GPG_PASSPHRASE_FILE:-}"
+INSTALL_SCRIPT="${INSTALL_SCRIPT:-}"
+INSTALL_VERSION="${INSTALL_VERSION:-local}"
 
 usage() {
   cat <<'EOF'
@@ -65,7 +67,10 @@ for all .deb/.rpm files under --pkg-dir into --out-dir.
 Environment: PKG_DIR, OUT_DIR, APT_SUITE (default: nightly),
 APT_COMPONENT (default: main), REPO_DATE (override Date header),
 APT_GPG_KEY_FILE (private signing key; enables signed APT/RPM metadata),
-APT_GPG_PASSPHRASE_FILE (optional passphrase file).
+APT_GPG_PASSPHRASE_FILE (optional passphrase file),
+INSTALL_SCRIPT (optional install.sh copied to install.sh and
+install-<INSTALL_VERSION>.sh and detached-signed as .asc; requires a
+signing key), INSTALL_VERSION (default: local).
 EOF
 }
 
@@ -124,6 +129,16 @@ elif command -v createrepo >/dev/null 2>&1; then
   createrepo_bin="createrepo"
 else
   die "neither createrepo_c nor createrepo found in PATH; install createrepo-c (e.g. 'sudo apt-get install -y createrepo-c') and re-run"
+fi
+
+if [ -n "$INSTALL_SCRIPT" ]; then
+  [ -f "$INSTALL_SCRIPT" ] || die "INSTALL_SCRIPT not found: $INSTALL_SCRIPT"
+  [ -n "$APT_GPG_KEY_FILE" ] || die "INSTALL_SCRIPT requires APT_GPG_KEY_FILE for signatures"
+  case "$INSTALL_VERSION" in
+    *[!A-Za-z0-9._-]* | "")
+      die "INSTALL_VERSION must match [A-Za-z0-9._-]+: $INSTALL_VERSION"
+      ;;
+  esac
 fi
 
 gpg_bin=""
@@ -331,6 +346,14 @@ for rel in paths:
     print(f" {digest.hexdigest()} {os.path.getsize(full):>16} {rel}")
 PYEOF
 
+if [ -n "$INSTALL_SCRIPT" ]; then
+  install -m 0644 "$INSTALL_SCRIPT" "$OUT_DIR/install.sh"
+  gpg_sign --armor --detach-sign --output "$OUT_DIR/install.sh.asc" "$OUT_DIR/install.sh"
+  versioned_install="$OUT_DIR/install-$INSTALL_VERSION.sh"
+  install -m 0644 "$INSTALL_SCRIPT" "$versioned_install"
+  gpg_sign --armor --detach-sign --output "$versioned_install.asc" "$versioned_install"
+fi
+
 if [ -n "$APT_GPG_KEY_FILE" ]; then
   # Signed repository: InRelease is the clearsigned Release (what
   # modern apt consumes), Release.gpg the detached signature for
@@ -362,6 +385,15 @@ sudo install -d -m 0755 /etc/apt/keyrings
 curl -fsSL https://heretek-ai.github.io/strixd-runners/strixd-nightly.asc | sudo gpg --dearmor -o /etc/apt/keyrings/strixd-nightly.gpg
 echo "deb [signed-by=/etc/apt/keyrings/strixd-nightly.gpg] https://heretek-ai.github.io/strixd-runners/apt nightly main" | sudo tee /etc/apt/sources.list.d/strixd.list
 </pre>
+<p>Signed bootstrap (<a href="install.sh">install.sh</a>,
+<a href="install.sh.asc">install.sh.asc</a>;
+versioned copy <a href="install-$INSTALL_VERSION.sh">install-$INSTALL_VERSION.sh</a>):</p>
+<pre>
+curl -fsSL https://heretek-ai.github.io/strixd-runners/install.sh | sudo bash
+</pre>
+<p>Verify before executing: check the key fingerprint is <code>$gpg_fpr</code>,
+verify <code>install.sh.asc</code> against <code>install.sh</code> with that key,
+then run <code>sudo bash install.sh</code>.</p>
 <p>RPM (signed repomd metadata at <code>repodata/repomd.xml.asc</code>):</p>
 <pre>
 [strixd-nightly]

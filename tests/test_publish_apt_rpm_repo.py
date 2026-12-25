@@ -170,12 +170,18 @@ class PublishRepoSigningTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
+            install_script = root / "install.sh"
+            install_script.write_text("#!/usr/bin/env bash\necho installer\n", encoding="utf-8")
             result = self._run(
                 root,
                 pkg_dir,
                 out_dir,
                 bin_dir,
-                {"APT_GPG_KEY_FILE": str(key_asc)},
+                {
+                    "APT_GPG_KEY_FILE": str(key_asc),
+                    "INSTALL_SCRIPT": str(install_script),
+                    "INSTALL_VERSION": "run-123",
+                },
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(fingerprint, result.stdout)
@@ -224,8 +230,38 @@ class PublishRepoSigningTests(unittest.TestCase):
                 )
                 self.assertEqual(verified.returncode, 0, f"{sig}: {verified.stderr}")
 
+            self.assertTrue((out_dir / "install.sh").is_file())
+            self.assertTrue((out_dir / "install.sh.asc").is_file())
+            self.assertTrue((out_dir / "install-run-123.sh").is_file())
+            self.assertTrue((out_dir / "install-run-123.sh.asc").is_file())
+            for sig_name, target_name in (
+                ("install.sh.asc", "install.sh"),
+                ("install-run-123.sh.asc", "install-run-123.sh"),
+            ):
+                verified_install = subprocess.run(
+                    [
+                        "gpg",
+                        "--homedir",
+                        str(verify_home),
+                        "--batch",
+                        "--no-tty",
+                        "--verify",
+                        str(out_dir / sig_name),
+                        str(out_dir / target_name),
+                    ],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    verified_install.returncode,
+                    0,
+                    f"{sig_name}: {verified_install.stderr}",
+                )
+
             index = (out_dir / "index.html").read_text(encoding="utf-8")
             self.assertIn(fingerprint, index)
+            self.assertIn("install.sh", index)
             self.assertIn("signed-by=/etc/apt/keyrings/strixd-nightly.gpg", index)
             self.assertIn("repo_gpgcheck=1", index)
             self.assertIn("strixd-nightly.asc", index)

@@ -109,12 +109,50 @@ jobs:
             echo "result=failed" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Verify signed installer and public key
+        id: installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          tmp="$(mktemp -d)"
+          base="https://heretek-ai.github.io/strixd-runners"
+          expected="7F50FDB068975D3AE939DD353A519E42A0332B16"
+          result="verified"
+          if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 \
+              "$base/strixd-nightly.asc" -o "$tmp/key.asc" \
+            || ! curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 \
+              "$base/install.sh" -o "$tmp/install.sh" \
+            || ! curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 \
+              "$base/install.sh.asc" -o "$tmp/install.sh.asc"; then
+            echo "::error::signed installer / public key fetch failed"
+            result="failed"
+          else
+            got="$(gpg --batch --with-colons --show-keys "$tmp/key.asc" 2>/dev/null \
+              | awk -F: '$1 == "fpr" { print $10; exit }')"
+            if [ "$got" != "$expected" ]; then
+              echo "::error::installer key fingerprint mismatch: ${got:-none}"
+              result="failed"
+            elif ! gpg --batch --yes --dearmor --output "$tmp/keyring.gpg" "$tmp/key.asc"; then
+              echo "::error::installer key dearmor failed"
+              result="failed"
+            elif ! gpg --batch --no-default-keyring --keyring "$tmp/keyring.gpg" \
+                --verify "$tmp/install.sh.asc" "$tmp/install.sh"; then
+              echo "::error::install.sh signature verification failed"
+              result="failed"
+            fi
+          fi
+          rm -rf "$tmp"
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+          [ "$result" = "verified" ] || exit 0
+
       - name: Sync tracking issue
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           STATE: ${{ steps.probes.outputs.state }}
           SIGNED_RESULT: ${{ steps.verify.outputs.result }}
+          INSTALLER_RESULT: ${{ steps.installer.outputs.result }}
         run: |
           set -uo pipefail
           list_failed=false
@@ -140,6 +178,9 @@ jobs:
             *) stale=true ;;
           esac
           if [ "${SIGNED_RESULT:-}" = "failed" ]; then
+            stale=true
+          fi
+          if [ "${INSTALLER_RESULT:-}" = "failed" ]; then
             stale=true
           fi
           if [ "$stale" = "true" ]; then
