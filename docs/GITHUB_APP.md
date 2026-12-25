@@ -46,11 +46,11 @@ Set up one App once per GitHub account/org that owns
 4. Click **Install**.
 
 > The workflow mints a short-lived installation token with
-> `actions/create-github-app-token` (SHA-pinned in
-> `.github/workflows/nightly-build.yml` and
-> `promote-verified.yml`) and requests `contents: write` +
-> `pull-requests: write`; it does not need the installation ID in
-> repository settings.
+> `actions/create-github-app-token` v3.5.0 (SHA-pinned in
+> `.github/workflows/nightly-build.yml` and `promote-verified.yml`)
+> and requests scoped `permission-contents: write` +
+> `permission-pull-requests: write`; it does not need the
+> installation ID in repository settings.
 
 ## 3. Configure repository variable and secret
 
@@ -72,6 +72,14 @@ gh secret set APP_PRIVATE_KEY --repo Heretek-AI/strixd-runners < path/to/app.pri
 The landing step is gated on `vars.APP_ID != ''`. When both are set it
 also checks the App can read the repo through `gh api /user` (to pick
 the bot login for commit authorship).
+
+> **Repository prerequisite — Allow auto-merge:** in
+> `Heretek-AI/strixd-runners` → **Settings → General → Pull Requests**,
+> enable **Allow auto-merge** (`gh api -X PATCH repos/Heretek-AI/strixd-runners -F allow_auto_merge=true`).
+> `scripts/land-registry-change.sh` opens the bot PR and runs
+> `gh pr merge --auto --merge`; without this setting the PR is created
+> but landing exits with `GraphQL: Auto merge is not allowed for this
+> repository (enablePullRequestAutoMerge)`.
 
 ## 4. Verify
 

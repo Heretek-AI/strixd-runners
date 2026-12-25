@@ -1779,3 +1779,25 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   is now empty (gufo admitted); re-add an onboarding entry only for a
   future runner that cannot enter `runners.json` before its first
   green build.
+- **App landing verification (run 51688450079, 2026-12-25, `force_all`):**
+  all seven build legs succeeded (rocm base, llama-cpp vulkan/rocm,
+  libosmos, project-maya, crucible-strix-halo, gufo); publish completed
+  update/gate/signing/verification and published
+  `nightly-20261225-51688450079`. With `APP_ID=6385194` +
+  `APP_PRIVATE_KEY` configured, **Mint landing token** succeeded, the
+  App pushed `nightly/nightly-20261225-51688450079`, and opened PR #56
+  as `app/strixd-runners-landing` with required CI checks running
+  (proving App credentials, repo scope, and label permissions work).
+  The only remaining failure was `gh pr merge --auto --merge`:
+  `GraphQL: Auto merge is not allowed for this repository
+  (enablePullRequestAutoMerge)` because repo setting `allow_auto_merge`
+  was false. Enabled `allow_auto_merge=true` and documented it as a
+  repository prerequisite in `docs/GITHUB_APP.md`; PR #56 then merged
+  via auto-merge. Also upgraded the token action from v1.11.7 to
+  v3.5.0 (`actions/create-github-app-token@acaece7d…`): v1.11.7 warned
+  that `permission-contents`/`permission-pull-requests` are unsupported
+  inputs, while removing them makes zizmor fail high-severity
+  `dangerous use of GitHub App tokens` for an unscoped installation
+  token (CI caught this on PR #57); v3.5.0 supports both scoped
+  permission inputs, satisfying zizmor and minting a Contents:write +
+  Pull-requests:write token.

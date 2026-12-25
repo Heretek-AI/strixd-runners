@@ -548,10 +548,10 @@ jobs:
       - name: Mint landing token (GitHub App, optional)
         if: steps.collect.outputs.has_built == 'true' && vars.APP_ID != ''
         id: app-token
-        uses: actions/create-github-app-token@af35edadc00be37caa72ed9f3e6d5f7801bfdf09 # v1.11.7
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          app-id: ${{ vars.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          app-id: ${ vars.APP_ID }
+          private-key: ${ secrets.APP_PRIVATE_KEY }
           permission-contents: write
           permission-pull-requests: write
 
