@@ -25,6 +25,15 @@ def _ar_member(name: str, data: bytes) -> bytes:
     return header + payload
 
 
+def _tar_gz_member(name: str, content: bytes) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        info = tarfile.TarInfo(name)
+        info.size = len(content)
+        tf.addfile(info, io.BytesIO(content))
+    return buf.getvalue()
+
+
 def _make_deb(path: Path) -> None:
     control = (
         "Package: test-pkg\n"
@@ -33,13 +42,17 @@ def _make_deb(path: Path) -> None:
         "Maintainer: Test <test@example.test>\n"
         "Description: test package\n"
     ).encode("utf-8")
-    tar_buf = io.BytesIO()
-    with tarfile.open(fileobj=tar_buf, mode="w:gz") as tf:
-        info = tarfile.TarInfo("./control")
-        info.size = len(control)
-        tf.addfile(info, io.BytesIO(control))
+    control_tar = _tar_gz_member("./control", control)
+    data_tar = _tar_gz_member(
+        "./usr/share/doc/test-pkg/copyright", b"test package\n"
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"!<arch>\n" + _ar_member("control.tar.gz", tar_buf.getvalue()))
+    path.write_bytes(
+        b"!<arch>\n"
+        + _ar_member("debian-binary", b"2.0\n")
+        + _ar_member("control.tar.gz", control_tar)
+        + _ar_member("data.tar.gz", data_tar)
+    )
 
 
 def _write_fake_createrepo(bin_dir: Path) -> None:
@@ -125,13 +138,8 @@ class PublishRepoSigningTests(unittest.TestCase):
             pkg_dir, out_dir, bin_dir = _test_workspace(root)
             gnupg_home = root / "signer-home"
             gnupg_home.mkdir(mode=0o700)
-            passphrase = "test-passphrase"
-            passphrase_file = root / "passphrase"
-            passphrase_file.write_text(passphrase, encoding="utf-8")
             _gpg(
                 gnupg_home,
-                "--passphrase",
-                passphrase,
                 "--quick-generate-key",
                 "Strixd Test Signer <signer@example.test>",
                 "rsa2048",
@@ -152,8 +160,6 @@ class PublishRepoSigningTests(unittest.TestCase):
             key_asc.write_text(
                 _gpg(
                     gnupg_home,
-                    "--passphrase",
-                    passphrase,
                     "--armor",
                     "--export-secret-keys",
                     fingerprint,
@@ -165,10 +171,7 @@ class PublishRepoSigningTests(unittest.TestCase):
                 pkg_dir,
                 out_dir,
                 bin_dir,
-                {
-                    "APT_GPG_KEY_FILE": str(key_asc),
-                    "APT_GPG_PASSPHRASE_FILE": str(passphrase_file),
-                },
+                {"APT_GPG_KEY_FILE": str(key_asc)},
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(fingerprint, result.stdout)
