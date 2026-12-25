@@ -1516,6 +1516,44 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   to nothing. `apt install strixd` from a signed repo is the
   preferred path. Disposition also recorded on issue #19.
 
+## S-76 (#19) — signed one-line bootstrap + signed core repository (2026-12-25)
+
+- **Signed repository live:** Pages APT/RPM repo is GPG-signed with
+  repository key fingerprint `7F50FDB068975D3AE939DD353A519E42A0332B16`
+  (`InRelease` clearsigned, `Release.gpg` detached, `repomd.xml.asc`,
+  public key `/strixd-nightly.asc`; verified with `gpg --verify` Good
+  signatures). Secrets: `APT_GPG_PRIVATE_KEY` / `APT_GPG_PASSPHRASE`.
+- **Core package mirror + parity:** core `strixd` stable release
+  (`v0.1.1`, signed `stable.json` + bundle under pinned cosign identity
+  `https://github.com/Heretek-AI/strixd/.github/workflows/release.yml@refs/heads/main`)
+  is fetched by the Pages job: `scripts/fetch-core-release.py discover`
+  finds the latest stable core release and downloads the channel
+  manifest + bundle; the workflow runs `cosign verify-blob` before
+  `stage` parses `stable.json`; `stage` validates pinned fields/URLs,
+  downloads `.deb`/`.rpm`, verifies SHA-256 against `sha256_deb`/`sha256_rpm`,
+  and stages them under `PKG_DIR/core-strixd/` so the signed repo
+  publishes the core package alongside runner packages.
+  `scripts/check-pages-parity.py` runs before upload and verifies every
+  runner/rocm_base nightly package digest matches `runners.json`, core
+  package digests match `stable.json`, APT `Packages` matches pool files,
+  `Packages.gz` matches `Packages`, and the `Release` SHA256 section
+  matches the dist files.
+- **Signed bootstrap:** `scripts/install.sh` (Debian/Ubuntu amd64 APT
+  first). Pins the repository key fingerprint, downloads and verifies
+  `strixd-nightly.asc`, installs a `signed-by` keyring (never
+  `[trusted=yes]`), writes the signed APT source, runs `apt-get update`
+  and installs `strixd` (+ optional `--runner
+  libosmos|project-maya|gufo|crucible-strix-halo|llama-cpp`). Supports
+  `--dry-run` (no writes, no root required) and `--channel nightly`
+  (stable suite not published yet; rejected clearly). Published by
+  `publish-apt-rpm-repo.sh` as `/install.sh`, `/install.sh.asc`, and
+  versioned `/install-<run_id>.sh` + `.asc`; the index page links them
+  and shows verification. Watchdog probes fingerprint + installer
+  signature on each run and marks stale on failure.
+- **Verification:** tests cover core manifest discover/stage validation
+  and tamper rejection, parity checks/tamper detection, signed install
+  files + signatures, and bootstrap static/dry-run behavior. Live Debian
+  install verification recorded below after deployment.
 ## S-43 wiring — confirmed identity, publication signing (2026-12-21)
 
 - Depth-0/user CONFIRMED the `docs/SIGNING.md` proposal as the
