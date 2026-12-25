@@ -4,12 +4,15 @@
 Two duties:
 
 * ``supports{}`` validation (additive, optional per entry):
-  ``{"draft_kinds": [str, ...], "min_build": int | null}`` — the
-  only keys allowed. ``draft_kinds`` entries are non-empty unique
-  strings; ``min_build`` is ``null`` or a positive integer (bools
-  rejected). A populated channel whose ``version`` carries a
-  llama.cpp-style ``b<N>`` build below ``min_build`` fails, naming
-  the entry.
+  ``{"draft_kinds": [str, ...], "min_build": int | null,
+  "accel": str | null}`` — the only keys allowed. ``draft_kinds``
+  entries are non-empty unique strings; ``min_build`` is ``null``
+  or a positive integer (bools rejected); ``accel`` is ``null``
+  or a non-empty token naming the accelerator device class the
+  runner requires (advisory floor — selection identity stays
+  engine+configuration). A populated channel whose ``version``
+  carries a llama.cpp-style ``b<N>`` build below ``min_build``
+  fails, naming the entry.
 * Publication completeness: in default mode an all-``null``
   manifest passes (back-compat before the first publish), but once
   any ``nightly`` channel is populated every entry (and
@@ -38,7 +41,7 @@ from pathlib import Path
 EXPECTED_SCHEMA = "strixd.runners.v1"
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 BUILD_RE = re.compile(r"(?<![A-Za-z0-9])b(\d+)(?![A-Za-z0-9])")
-SUPPORTS_KEYS = {"draft_kinds", "min_build"}
+SUPPORTS_KEYS = {"draft_kinds", "min_build", "accel"}
 
 
 def fail(message: str) -> "SystemExit":
@@ -81,6 +84,7 @@ def _check_supports(entry: dict, where: str) -> list[str]:
         errors.append(f"{where}: supports has unknown keys: {unknown}")
     errors.extend(_check_draft_kinds(supports.get("draft_kinds"), where))
     errors.extend(_check_min_build(supports.get("min_build"), where))
+    errors.extend(_check_accel(supports.get("accel"), where))
     return errors
 
 
@@ -101,6 +105,21 @@ def _check_min_build(value: object, where: str) -> list[str]:
         return []
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return [f"{where}: supports.min_build must be null or a positive integer"]
+    return []
+
+
+def _check_accel(value: object, where: str) -> list[str]:
+    if value is None:
+        return []
+    if (
+        not isinstance(value, str)
+        or not value
+        or value.strip() != value
+        or any(c.isspace() for c in value)
+    ):
+        return [
+            f"{where}: supports.accel must be null or a non-empty token without whitespace"
+        ]
     return []
 
 
