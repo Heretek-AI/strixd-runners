@@ -45,6 +45,11 @@ on:
         type: string
         required: false
         default: ""
+      refresh_pages:
+        description: "Skip change detection/build/publish and re-render the signed Pages repository from published releases"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -71,9 +76,16 @@ jobs:
         env:
           FORCE_ALL: ${{ inputs.force_all }}
           FORCE_TARGETS: ${{ inputs.targets }}
+          REFRESH_PAGES: ${{ inputs.refresh_pages }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ "${REFRESH_PAGES:-false}" = "true" ]; then
+            echo "::notice::refresh_pages requested; skipping change detection and rebuild."
+            echo "matrix=[]" >> "$GITHUB_OUTPUT"
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           matrix="$(./scripts/check-upstream-changes.sh | jq -c .)"
           if [ "${FORCE_ALL:-false}" = "true" ] || [ -n "${FORCE_TARGETS:-}" ]; then
             echo "::notice::force_all/targets requested; emitting the full target matrix."
@@ -624,7 +636,7 @@ jobs:
   # release, so this also recovers skipped runs incrementally.
   pages:
     name: Publish APT/RPM repository to Pages
-    if: needs.changes.outputs.has_changes == 'true'
+    if: ${{ always() && (needs.build.result == 'success' || needs.build.result == 'skipped') && (needs.changes.outputs.has_changes == 'true' || inputs.refresh_pages == true) }}
     needs: [changes, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20

@@ -50,6 +50,13 @@ class LandingWiringTests(unittest.TestCase):
         self.assertIn("needs: [changes, build]", pages_block)
         self.assertNotIn("needs.publish", pages_block.split("steps:")[0])
 
+    def test_nightly_supports_pages_refresh_dispatch_input(self) -> None:
+        text = (WORKFLOWS / "nightly-build.yml").read_text(encoding="utf-8")
+        self.assertIn("      refresh_pages:\n", text)
+        self.assertIn("REFRESH_PAGES: ${{ inputs.refresh_pages }}", text)
+        self.assertIn("refresh_pages requested; skipping change detection and rebuild.", text)
+        self.assertIn("inputs.refresh_pages == true", text)
+
     def test_nightly_supports_target_filter_dispatch_input(self) -> None:
         # Operational verification path: force-build only named targets
         # from a main-ref workflow_dispatch (keeps OIDC identity main).
