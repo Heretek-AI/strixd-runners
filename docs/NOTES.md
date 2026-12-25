@@ -1811,6 +1811,19 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   pass-through for PKCS#8) before `create-github-app-token` in both
   nightly and promote workflows; the normalized key is passed via
   step output and temp files are removed immediately.
+- **Per-target Pages seeding (runs 51709693148 / 51711739760, 2026-12-25):**
+  targeted incremental dispatches exposed a latent seeding bug: the
+  Pages seed step downloaded only the single latest release, so when
+  the latest release was itself incremental (only libosmos), all other
+  targets vanished from the published APT/RPM repo. Fixed with
+  `scripts/seed-pages-packages.py`: walks non-draft releases newest
+  first, downloads the newest complete (`deb`+`rpm`) asset pair per
+  target not in the current build matrix, skips drafts, and leaves
+  never-published targets to the current build. Tests cover per-target
+  selection, incomplete pairs, drafts, matrix skip, and no-prior target.
+  Also verified signed Pages metadata (InRelease clearsigned, Release.gpg,
+  repomd.xml.asc, strixd-nightly.asc) live with fingerprint
+  `7F50FDB0…` and good signatures for all three files.
 - **App landing verification (run 51688450079, 2026-12-25, `force_all`):**
   all seven build legs succeeded (rocm base, llama-cpp vulkan/rocm,
   libosmos, project-maya, crucible-strix-halo, gufo); publish completed

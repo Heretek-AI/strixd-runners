@@ -644,21 +644,16 @@ jobs:
       # incremental run (only changed targets rebuilt) retains
       # unchanged packages in the APT/RPM repositories instead
       # of dropping them (CodeRabbit finding on PR #44).
-      - name: Seed unchanged packages from latest release
+      - name: Seed unchanged packages from per-target releases
         env:
           GH_TOKEN: ${{ github.token }}
+          PKG_DIR: ${{ runner.temp }}/packages
+          RUNNERS_JSON: runners.json
+          MATRIX_JSON: ${{ needs.changes.outputs.matrix }}
         run: |
           set -euo pipefail
-          mkdir -p "${{ runner.temp }}/packages"
-          latest="$(gh release list --limit 1 --json tagName --jq '.[0].tagName // ""')"
-          if [ -n "$latest" ]; then
-            echo "::notice::Seeding unchanged packages from release $latest"
-            gh release download "$latest" \
-              --pattern '*.deb' --pattern '*.rpm' \
-              --dir "${{ runner.temp }}/packages/seed"
-          else
-            echo "::notice::No prior nightly release; starting from this run's artifacts only"
-          fi
+          mkdir -p "$PKG_DIR"
+          python3 scripts/seed-pages-packages.py
 
       - name: Download built packages
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
