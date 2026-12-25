@@ -117,13 +117,39 @@ jobs:
           bash scripts/sign-runners-json.sh --keyless
           bash scripts/sign-runners-json.sh --verify --identity-regexp '^https://github[.]com/Heretek-AI/strixd-runners/[.]github/workflows/promote-verified[.]yml@refs/heads/main$'
 
+      - name: Normalize GitHub App private key (PKCS#8)
+        if: vars.APP_ID != ''
+        id: app_key
+        env:
+          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APP_PRIVATE_KEY" ]; then
+            echo "ERROR: APP_PRIVATE_KEY secret is empty" >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$APP_PRIVATE_KEY" > "$RUNNER_TEMP/app-key.pem"
+          if grep -q -- '-----BEGIN RSA PRIVATE KEY-----' "$RUNNER_TEMP/app-key.pem"; then
+            openssl pkcs8 -topk8 -nocrypt -in "$RUNNER_TEMP/app-key.pem" \
+              -out "$RUNNER_TEMP/app-key-pkcs8.pem"
+          else
+            cp "$RUNNER_TEMP/app-key.pem" "$RUNNER_TEMP/app-key-pkcs8.pem"
+          fi
+          {
+            echo "private_key<<APP_KEY_EOF"
+            cat "$RUNNER_TEMP/app-key-pkcs8.pem"
+            echo "APP_KEY_EOF"
+          } >> "$GITHUB_OUTPUT"
+          rm -f "$RUNNER_TEMP/app-key.pem" "$RUNNER_TEMP/app-key-pkcs8.pem"
+
       - name: Mint landing token (GitHub App, optional)
         if: vars.APP_ID != ''
         id: app-token
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          app-id: ${ vars.APP_ID }
-          private-key: ${ secrets.APP_PRIVATE_KEY }
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ steps.app_key.outputs.private_key }}
           permission-contents: write
           permission-pull-requests: write
 

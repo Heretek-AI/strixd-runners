@@ -107,6 +107,15 @@ class LandingWiringTests(unittest.TestCase):
             )
             self.assertIn("permission-contents: write", text, filename)
             self.assertIn("permission-pull-requests: write", text, filename)
+            self.assertIn("app-id: ${{ vars.APP_ID }}", text, filename)
+            self.assertNotIn("${ vars.APP_ID }", text, filename)
+            self.assertIn("Normalize GitHub App private key (PKCS#8)", text, filename)
+            self.assertIn("openssl pkcs8 -topk8 -nocrypt", text, filename)
+            self.assertIn(
+                "private-key: ${{ steps.app_key.outputs.private_key }}",
+                text,
+                filename,
+            )
 
     def test_app_doc_documents_auto_merge_prerequisite(self) -> None:
         # Regression: landing failed with enablePullRequestAutoMerge until
