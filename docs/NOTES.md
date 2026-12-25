@@ -1793,9 +1793,11 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   (enablePullRequestAutoMerge)` because repo setting `allow_auto_merge`
   was false. Enabled `allow_auto_merge=true` and documented it as a
   repository prerequisite in `docs/GITHUB_APP.md`; PR #56 then merged
-  via auto-merge. Also removed the unsupported
-  `permission-contents`/`permission-pull-requests` inputs from the
-  `actions/create-github-app-token@af35edad…` steps in
-  `nightly-build.yml` and `promote-verified.yml` (the action warned;
-  installation token permissions come from the App's configured
-  Contents RW + Pull requests RW, not action inputs).
+  via auto-merge. Also upgraded the token action from v1.11.7 to
+  v3.5.0 (`actions/create-github-app-token@acaece7d…`): v1.11.7 warned
+  that `permission-contents`/`permission-pull-requests` are unsupported
+  inputs, while removing them makes zizmor fail high-severity
+  `dangerous use of GitHub App tokens` for an unscoped installation
+  token (CI caught this on PR #57); v3.5.0 supports both scoped
+  permission inputs, satisfying zizmor and minting a Contents:write +
+  Pull-requests:write token.

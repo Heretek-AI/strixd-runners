@@ -83,15 +83,21 @@ class LandingWiringTests(unittest.TestCase):
         self.assertNotIn('--built "$RUNNER_TEMP/built.json"', block)
         self.assertIn("trap 'rm -f .built-targets.json' EXIT", block)
 
-    def test_app_token_steps_do_not_pass_unsupported_permission_inputs(self) -> None:
-        # Regression (run 51688450079): create-github-app-token v1.11.7
-        # warned that permission-contents / permission-pull-requests are
-        # not valid inputs; installation-token permissions come from the
-        # App installation itself.
+    def test_app_token_steps_pin_v3_5_and_scope_permissions(self) -> None:
+        # Regression (run 51688450079 + PR #57 CI): v1.11.7 warned that
+        # permission-* inputs are unsupported; removing them tripped
+        # zizmor's high-severity dangerous use of GitHub App tokens for
+        # blanket installation permissions. v3.5.0 supports scoped
+        # permission inputs and must keep both in every landing job.
         for filename in ("nightly-build.yml", "promote-verified.yml"):
             text = (WORKFLOWS / filename).read_text(encoding="utf-8")
-            self.assertNotIn("permission-contents:", text, filename)
-            self.assertNotIn("permission-pull-requests:", text, filename)
+            self.assertIn(
+                "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0",
+                text,
+                filename,
+            )
+            self.assertIn("permission-contents: write", text, filename)
+            self.assertIn("permission-pull-requests: write", text, filename)
 
     def test_app_doc_documents_auto_merge_prerequisite(self) -> None:
         # Regression: landing failed with enablePullRequestAutoMerge until

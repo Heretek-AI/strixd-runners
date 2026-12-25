@@ -46,11 +46,11 @@ Set up one App once per GitHub account/org that owns
 4. Click **Install**.
 
 > The workflow mints a short-lived installation token with
-> `actions/create-github-app-token` (SHA-pinned in
-> `.github/workflows/nightly-build.yml` and
-> `promote-verified.yml`) and requests `contents: write` +
-> `pull-requests: write`; it does not need the installation ID in
-> repository settings.
+> `actions/create-github-app-token` v3.5.0 (SHA-pinned in
+> `.github/workflows/nightly-build.yml` and `promote-verified.yml`)
+> and requests scoped `permission-contents: write` +
+> `permission-pull-requests: write`; it does not need the
+> installation ID in repository settings.
 
 ## 3. Configure repository variable and secret
 
