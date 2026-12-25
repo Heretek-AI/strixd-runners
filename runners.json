@@ -5,9 +5,9 @@
     "source_index": "https://nightly.repo.amd.com/rocm/core/tarball/",
     "channels": {
       "nightly": {
-        "version": "10.4.0a20261224",
-        "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51688450079/rocm-nightly-gfx1151-strixd-rocm-nightly-gfx1151_10.4.0a20261224_amd64.deb",
-        "sha256": "142d4b76749e1313fe7d03fb0cb76c241c1bc833d36ac8335d98102dafd4dc85"
+        "version": "10.4.0a20261225",
+        "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51785008046/rocm-nightly-gfx1151-strixd-rocm-nightly-gfx1151_10.4.0a20261225_amd64.deb",
+        "sha256": "17088584942beb13d693bb2fb3b422660ea99118c49a56b550bee356598f3154"
       },
       "verified": null
     }
@@ -22,8 +22,8 @@
       "channels": {
         "nightly": {
           "version": "v0.37.1",
-          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51714523909/libosmos-rocm-gfx1151-strixd-runner-libosmos_0.37.1_amd64.deb",
-          "sha256": "7d733e3d05cf2ce27c8dd78b51a4843bd295d58d5ea2f86c4357ddf19ff4a599"
+          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51785008046/libosmos-rocm-gfx1151-strixd-runner-libosmos_0.37.1_amd64.deb",
+          "sha256": "ca48a11b6abe1dfc59f0f47992896c31715b9f264b28699025d013d5b4c01f8e"
         },
         "verified": null
       }
@@ -36,9 +36,9 @@
       "recipe_dir": "runners/project-maya",
       "channels": {
         "nightly": {
-          "version": "v1.2.39",
-          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51688450079/project-maya-rocm-gfx1151-strixd-runner-project-maya_1.2.39_amd64.deb",
-          "sha256": "f1b6051594b4358188d12b19c9efd6abccb0f265c5d9db69f3b34b37132da669"
+          "version": "v1.2.40",
+          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51785008046/project-maya-rocm-gfx1151-strixd-runner-project-maya_1.2.40_amd64.deb",
+          "sha256": "b5a8f0650b9161add9904b5d0666a69eb3c31daaf6e2ef79bdb14af9513398eb"
         },
         "verified": null
       }
@@ -51,9 +51,9 @@
       "recipe_dir": "runners/crucible-strix-halo",
       "channels": {
         "nightly": {
-          "version": "v0.57.0",
-          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51688450079/crucible-strix-halo-rocm-gfx1151-strixd-runner-crucible-strix-halo_0.57.0_amd64.deb",
-          "sha256": "8ed73463c9aedf4e726969a53851939b1e20fedf9f58ffc1e07109df62fb7732"
+          "version": "v0.58.0",
+          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51785008046/crucible-strix-halo-rocm-gfx1151-strixd-runner-crucible-strix-halo_0.58.0_amd64.deb",
+          "sha256": "a4bf525f5e948916fda39bc9e74329179dcf85f8856337ad5397eb2d3cef89fe"
         },
         "verified": null
       }
@@ -71,8 +71,8 @@
       "channels": {
         "nightly": {
           "version": "v1.2.0",
-          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51688450079/llama-cpp-rocm-gfx1151-strixd-runner-llama-cpp_1.2.0_amd64.deb",
-          "sha256": "0c80e59a9d631120a7952d90926ffd4ffd95c62af79350e1703d226a89a837e1"
+          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51785008046/llama-cpp-rocm-gfx1151-strixd-runner-llama-cpp_1.2.0_amd64.deb",
+          "sha256": "d1c8791d0438131995095b916d594a359bc84ed242057575795f389d65bf8479"
         },
         "verified": null
       }
@@ -105,8 +105,8 @@
       "channels": {
         "nightly": {
           "version": "v0.45.0",
-          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51688450079/gufo-rocm-gfx1151-strixd-runner-gufo_0.45.0_amd64.deb",
-          "sha256": "406ce4e27e2707c56ff9deeeda10caae3c470d0a52051af1c17c4daf856b9ca5"
+          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51785008046/gufo-rocm-gfx1151-strixd-runner-gufo_0.45.0_amd64.deb",
+          "sha256": "b71d2de7aa24b8b2bc21998a7a4eb88d4e054dfc33d2acea64beff7b176400fa"
         },
         "verified": null
       }
