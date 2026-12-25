@@ -121,7 +121,7 @@ class FetchCoreReleaseTests(unittest.TestCase):
                 self.assertEqual(tag, VERSION)
                 self.assertTrue((source / "SHA256SUMS.txt").is_file())
                 self.assertTrue((source / "release.json").is_file())
-                module.stage(str(source), str(pkg), REPO, "")
+                module.stage(str(source), str(pkg), REPO)
                 core = pkg / "core-strixd"
                 self.assertEqual((core / DEB).read_bytes(), DEB_BYTES)
                 self.assertEqual((core / RPM).read_bytes(), RPM_BYTES)
@@ -134,7 +134,7 @@ class FetchCoreReleaseTests(unittest.TestCase):
                 (source / "release.json").write_text(json.dumps(release))
                 os.environ["RUNNER_TEMP"] = tmp
                 with self.assertRaises(ValueError):
-                    module.stage(str(source), str(pkg), REPO, "")
+                    module.stage(str(source), str(pkg), REPO)
             finally:
                 if old is None:
                     os.environ.pop("RUNNER_TEMP", None)

@@ -189,7 +189,7 @@ def _core_asset_map(release: dict, repo: str) -> tuple[str, dict[str, tuple[str,
     return tag, result
 
 
-def stage(source_dir_raw: str, pkg_dir_raw: str, repo: str, token: str) -> None:
+def stage(source_dir_raw: str, pkg_dir_raw: str, repo: str) -> None:
     source_dir = _resolve_under(_temp_root(), source_dir_raw, "source-dir")
     pkg_root = _resolve_under(_temp_root(), pkg_dir_raw, "pkg-dir")
     release = json.loads((source_dir / RELEASE_NAME).read_text(encoding="utf-8"))
@@ -240,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "discover":
             discover(args.out_dir, args.repo, token)
         else:
-            stage(args.source_dir, args.pkg_dir, args.repo, token)
+            stage(args.source_dir, args.pkg_dir, args.repo)
     except (ValueError, OSError, RuntimeError) as exc:
         raise fail(str(exc)) from exc
     return 0
