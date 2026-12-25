@@ -22,8 +22,8 @@
       "channels": {
         "nightly": {
           "version": "v0.37.1",
-          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51711739760/libosmos-rocm-gfx1151-strixd-runner-libosmos_0.37.1_amd64.deb",
-          "sha256": "fac6d4d5675a5dec7f11ed3fb8fd828f0e1da4ea5f6102d5b60cf11b79f48c70"
+          "url": "https://github.com/Heretek-AI/strixd-runners/releases/download/nightly-20261225-51714523909/libosmos-rocm-gfx1151-strixd-runner-libosmos_0.37.1_amd64.deb",
+          "sha256": "7d733e3d05cf2ce27c8dd78b51a4843bd295d58d5ea2f86c4357ddf19ff4a599"
         },
         "verified": null
       }
