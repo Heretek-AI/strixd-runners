@@ -1,0 +1,22 @@
+name: strixd-runner-mbufo
+arch: amd64
+platform: linux
+version: "${RUNNER_VERSION:-0.1.0}"
+section: utils
+priority: optional
+maintainer: "Heretek-AI <maintainers@heretek-ai.org>"
+description: "MBufo (MIT-licensed gufo fork) AMD Ryzen AI inference Engine Runner for Strix Halo (gfx1151); admin/self-update disabled, GPU-only."
+homepage: "https://github.com/dardeaw/MBufo"
+license: "MIT"
+depends:
+  - strixd-rocm-nightly-gfx1151
+
+contents:
+  - src: ./build/mbufo/bin/
+    dst: /opt/strixd/runners/mbufo/bin
+    file_info:
+      mode: 0755
+  - src: ./build/mbufo/share/
+    dst: /opt/strixd/runners/mbufo/share
+    file_info:
+      mode: 0644

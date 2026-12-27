@@ -1,0 +1,65 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ec5625d3..febb00e8 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -21,6 +21,8 @@ endif()
+ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
+ option(BUILD_TESTING "Build correctness tests" OFF)
+ option(MBUFO_BUILD_TOOLS "Build development benchmarks and tuning tools" OFF)
++option(MBUFO_DISABLE_ADMIN
++  "Disable the browser admin UI/API and self-update routes (strixd runner builds)" OFF)
+ set(CMAKE_C_STANDARD 11)
+ set(CMAKE_C_STANDARD_REQUIRED ON)
+ set(CMAKE_C_EXTENSIONS ON)
+@@ -772,6 +774,9 @@ add_library(mbufo_http STATIC
+   # the engine library, so no translation unit is linked twice.
+   src/models/deepseek_v4_flash/tool_calls.cpp
+ )
++if(MBUFO_DISABLE_ADMIN)
++  target_compile_definitions(mbufo_http PRIVATE MBUFO_DISABLE_ADMIN=1)
++endif()
+ set(MBUFO_VERSION_FILE "${CMAKE_SOURCE_DIR}/version.txt")
+ if(NOT EXISTS "${MBUFO_VERSION_FILE}")
+   set(MBUFO_VERSION_FILE "")
+diff --git a/src/cli/serve/http_server.cpp b/src/cli/serve/http_server.cpp
+index 71f44161..cc5a152b 100644
+--- a/src/cli/serve/http_server.cpp
++++ b/src/cli/serve/http_server.cpp
+@@ -2334,6 +2334,13 @@ void LoadingResponder::serve() {
+                              "unavailable_error", "loading");
+   loading.headers.emplace_back("Retry-After", "1");
+   const std::string reply = BuildResponse(loading);
++#ifdef MBUFO_DISABLE_ADMIN
++  // Never serve the browser admin UI HTML while a model is loading either.
++  HttpResponse admin_disabled = Err(404, "Not Found",
++                                    "admin API is disabled in this build",
++                                    "invalid_request_error", "not_found");
++  const std::string admin_reply = BuildResponse(admin_disabled);
++#else
+   HttpResponse admin_ui;
+   admin_ui.status = 200;
+   admin_ui.reason = "OK";
+@@ -2341,6 +2348,7 @@ void LoadingResponder::serve() {
+   admin_ui.headers.emplace_back("Cache-Control", "no-store");
+   admin_ui.body = std::string(kModelAdminUiHtml);
+   const std::string admin_reply = BuildResponse(admin_ui);
++#endif
+   // One connection at a time is enough for probes. Read the request head
+   // before replying so closing does not reset an unread request, but bound
+   // the wait: a client that connects and sends nothing must not delay stop().
+@@ -2738,6 +2746,15 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
+     response.headers.emplace_back("WWW-Authenticate", "Bearer");
+     return response;
+   }
++#ifdef MBUFO_DISABLE_ADMIN
++  // strixd runner builds own updates and never expose the browser admin UI,
++  // model load/eject/download routes, or the self-update script endpoint.
++  if (req.path == "/admin" || req.path.rfind("/admin/", 0) == 0 ||
++      (req.method == "GET" && req.path == "/")) {
++    return Err(404, "Not Found", "admin API is disabled in this build",
++               "invalid_request_error", "not_found");
++  }
++#endif
+   if (req.method == "GET" && req.path == "/admin/npu/status" &&
+       npu_registry_ != nullptr) {
+     HttpResponse response;
