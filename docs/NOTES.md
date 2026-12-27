@@ -1916,3 +1916,59 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   closed. The `targets` dispatch input remains available for future
   single-target verification (must dispatch on `main` so keyless
   signing identity stays `refs/heads/main`).
+
+## MB-09 — MBufo opt-in runner spike (2026-12-27)
+
+Verified against dardeaw/MBufo pinned commit
+`235c2736e5a3eb2a1a9e14245f09733e7db81d3b` (version.txt `1.9.2`, MIT
+gufo fork) and `strixd-rocm-nightly-gfx1151` `10.4.0a20261226` on
+LXC 156. Full record, security assessment and strixd adapter follow-ups:
+`docs/MBUFO_RUNNER.md`.
+
+- **Fork gates:** upstream `release-please.yml` and `devlab-smoke.yml`
+  are gated to `gufo-org/gufo` and do not run on the fork; fork
+  `mbufo-v*` tags are re-cut (`scripts/mbufo_self_update.sh` uses
+  `git fetch --tags --force`). Build only from an exact 40-hex commit;
+  `runners/mbufo/build.sh` rejects tags/branches. No upstream
+  deb/rpm/AppImage/Dockerfile/nfpm (Nix + gufo Toolboxes OCI only).
+- **Security blocker:** upstream always mounts `/admin` +
+  `/admin/update/apply` self-update and disables web auth by default;
+  strixd gateway drops client Authorization.
+  `runners/mbufo/patches/disable-admin.patch` adds `MBUFO_DISABLE_ADMIN`;
+  with `-DMBUFO_DISABLE_ADMIN=ON` every `/`, `/admin*` route returns
+  404 (verified live: 17 routes 404, while `/health` 200, `/ready` 503
+  no-model, `/v1/models` 200). `verify_admin_disabled.py` runs in image
+  build, OCI smoke and `--skip-oci` smoke; self-update script is
+  removed/not packaged.
+- **TheRock 10.4 build flags verified:** HIP compiler
+  `/opt/strixd/rocm/current/lib/llvm/bin/clang++` with `PATH` containing
+  `/opt/strixd/rocm/current/bin` (hipconfig); pass
+  `--rocm-device-lib-path=/opt/strixd/rocm/current/lib/llvm/amdgcn/bitcode`
+  via `CMAKE_HIP_FLAGS`; hipCUB/rocPRIM headers live under
+  `include/hipccl` (`HIPCUB_INCLUDE_DIR`/`ROCPRIM_INCLUDE_DIR`), rocWMMA
+  under `include`; set `CMAKE_INSTALL_PREFIX` at configure time so
+  upstream's `mbufo-server` symlink does not land in `/usr/local/bin`.
+  GCC 13.3 libstdc++ needs `std::fabs`/`std::rint` instead of
+  `std::fabsf`/`std::rintf` in `blocked_kv_codec.hpp`
+  (`patches/gcc13-cmath.patch`). Direct build succeeded (346 steps,
+  609 MB unstripped binary); version output includes the full pinned
+  commit.
+- **Packaging verified on LXC 156 (`--skip-oci`, nfpm 2.49.2):**
+  `.deb` 184 MiB / `.rpm` 187 MiB; depends/requires
+  `strixd-rocm-nightly-gfx1151`; installs `bin/mbufo`,
+  `bin/mbufo-server -> mbufo`, `share/licenses/mbufo/`
+  (`LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `PROVENANCE.md`,
+  `third-party/`) and `share/mbufo/model_mapping.json`; no self-update
+  script. Debian 1.9.2 install -> 1.9.3 update -> purge verified; RPM
+  1.9.2 -> 1.9.3 update -> purge verified in a synthetic `rpm --root`
+  (Debian host).
+- **Not verified / follow-ups:** OCI Dockerfile not built (no
+  docker/podman in LXC 156); NPU not packaged (FastFlow SDK
+  `libhrx.so.0` + external `.xclbin` kernels absent from repo);
+  benchmark not run (only GGUF is the live 95B NemoChonk already loaded
+  in libosmos; other models are safetensors not loaded by MBufo GGUF
+  encoders). `runners.json`/onboarding/nightly matrix registration is
+  intentionally deferred until strixd adds `Engine::Mbufo` (closed enum)
+  and `--served-model-name`/readiness/flags adapter; do not adopt
+  `--multi-model` as default; `NpuDeviceLock` is per-process only so
+  strixd must own cross-process NPU exclusivity.

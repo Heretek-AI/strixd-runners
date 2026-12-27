@@ -1,0 +1,39 @@
+diff --git a/src/core/compute/attention/blocked_kv_codec.hpp b/src/core/compute/attention/blocked_kv_codec.hpp
+index a69450bb..1cd558d8 100644
+--- a/src/core/compute/attention/blocked_kv_codec.hpp
++++ b/src/core/compute/attention/blocked_kv_codec.hpp
+@@ -155,7 +155,7 @@ struct KvCodecQ8 {
+   static constexpr std::uint32_t kBlockBytes = 34u;
+   static __host__ __device__ inline Elem Encode(float v) noexcept {
+     v = v > 127.0f ? 127.0f : (v < -127.0f ? -127.0f : v);
+-    return static_cast<Elem>(static_cast<std::int8_t>(std::rintf(v)));
++    return static_cast<Elem>(static_cast<std::int8_t>(std::rint(v)));
+   }
+   static __host__ __device__ inline float Decode(Elem e) noexcept {
+     return static_cast<float>(static_cast<std::int8_t>(e));
+@@ -177,14 +177,14 @@ struct KvCodecFp8 {
+     std::uint32_t bits = 0;
+     __builtin_memcpy(&bits, &x, sizeof(bits));
+     const std::uint32_t sign = (bits >> 24) & 0x80u;
+-    const float a = std::fabsf(x);
++    const float a = std::fabs(x);
+     if (!(a == a))  // NaN keeps the format's NaN encoding
+       return static_cast<Elem>(sign | 0x7Fu);
+     if (a >= 448.0f)  // saturate; also catches inf
+       return static_cast<Elem>(sign | 0x7Eu);
+     if (a < 0.015625f) {  // 2^-6: subnormal grid of step 2^-9
+       const std::uint32_t m =
+-          static_cast<std::uint32_t>(std::rintf(a * 512.0f));
++          static_cast<std::uint32_t>(std::rint(a * 512.0f));
+       return static_cast<Elem>(sign | m);
+     }
+     const std::uint32_t m23 = bits & 0x7FFFFFu;
+@@ -228,7 +228,7 @@ struct KvCodecQ4 {
+   static constexpr std::uint32_t kBlockElems = 32u;
+   static constexpr std::uint32_t kBlockBytes = 18u;
+   static __host__ __device__ inline std::uint32_t EncodeNibble(float v) noexcept {
+-    int q = static_cast<int>(std::rintf(v));
++    int q = static_cast<int>(std::rint(v));
+     q = q > 7 ? 7 : (q < -7 ? -7 : q);
+     return static_cast<std::uint32_t>(q) & 0xFu;
+   }
