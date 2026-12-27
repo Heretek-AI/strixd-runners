@@ -29,3 +29,10 @@ contents:
   - dst: /opt/strixd/rocm/current
     src: /opt/strixd/rocm/${ROCM_VERSION}
     type: symlink
+  - src: ./runners/rocm-nightly-gfx1151/strixd-rocm.conf
+    dst: /etc/ld.so.conf.d/strixd-rocm.conf
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: ./runners/rocm-nightly-gfx1151/postinstall.sh
