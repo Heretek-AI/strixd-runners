@@ -1928,8 +1928,10 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
 - **Fork gates:** upstream `release-please.yml` and `devlab-smoke.yml`
   are gated to `gufo-org/gufo` and do not run on the fork; fork
   `mbufo-v*` tags are re-cut (`scripts/mbufo_self_update.sh` uses
-  `git fetch --tags --force`). Build only from an exact 40-hex commit;
-  `runners/mbufo/build.sh` rejects tags/branches. No upstream
+  `git fetch --tags --force`). Build only from the pinned exact 40-hex
+  commit; `runners/mbufo/build.sh` and the Dockerfile reject
+  tags/branches and any other commit, and `build.sh` checks the staged
+  `PROVENANCE.md` records the pin. No upstream
   deb/rpm/AppImage/Dockerfile/nfpm (Nix + gufo Toolboxes OCI only).
 - **Security blocker:** upstream always mounts `/admin` +
   `/admin/update/apply` self-update and disables web auth by default;
@@ -1937,9 +1939,11 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
   `runners/mbufo/patches/disable-admin.patch` adds `MBUFO_DISABLE_ADMIN`;
   with `-DMBUFO_DISABLE_ADMIN=ON` every `/`, `/admin*` route returns
   404 (verified live: 17 routes 404, while `/health` 200, `/ready` 503
-  no-model, `/v1/models` 200). `verify_admin_disabled.py` runs in image
-  build, OCI smoke and `--skip-oci` smoke; self-update script is
-  removed/not packaged.
+  no-model, `/v1/models` 200); `LoadingResponder::serve` is patched to
+  return 404 instead of serving admin UI HTML during model loading.
+  `verify_admin_disabled.py` (run from the runner root, resolving
+  `bin/mbufo` under it) runs in image build, OCI smoke and `--skip-oci`
+  smoke; self-update script is removed/not packaged.
 - **TheRock 10.4 build flags verified:** HIP compiler
   `/opt/strixd/rocm/current/lib/llvm/bin/clang++` with `PATH` containing
   `/opt/strixd/rocm/current/bin` (hipconfig); pass
@@ -1955,7 +1959,10 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
   commit.
 - **Packaging verified on LXC 156 (`--skip-oci`, nfpm 2.49.2):**
   `.deb` 184 MiB / `.rpm` 187 MiB; depends/requires
-  `strixd-rocm-nightly-gfx1151`; installs `bin/mbufo`,
+  `strixd-rocm-nightly-gfx1151` plus per-packager runtime libraries
+  declared by `render_nfpm.py` (deb ICU/curl/ssl/png/jpeg/webp/sndfile/
+  libgomp; rpm libicu/libcurl/openssl-libs/libpng/libjpeg-turbo/
+  libwebp/libsndfile/libgomp); installs `bin/mbufo`,
   `bin/mbufo-server -> mbufo`, `share/licenses/mbufo/`
   (`LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `PROVENANCE.md`,
   `third-party/`) and `share/mbufo/model_mapping.json`; no self-update

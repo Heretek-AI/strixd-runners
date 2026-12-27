@@ -22,10 +22,32 @@ index ec5625d3..febb00e8 100644
  if(NOT EXISTS "${MBUFO_VERSION_FILE}")
    set(MBUFO_VERSION_FILE "")
 diff --git a/src/cli/serve/http_server.cpp b/src/cli/serve/http_server.cpp
-index 71f44161..0e37bca4 100644
+index 71f44161..cc5a152b 100644
 --- a/src/cli/serve/http_server.cpp
 +++ b/src/cli/serve/http_server.cpp
-@@ -2738,6 +2738,15 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
+@@ -2334,6 +2334,13 @@ void LoadingResponder::serve() {
+                              "unavailable_error", "loading");
+   loading.headers.emplace_back("Retry-After", "1");
+   const std::string reply = BuildResponse(loading);
++#ifdef MBUFO_DISABLE_ADMIN
++  // Never serve the browser admin UI HTML while a model is loading either.
++  HttpResponse admin_disabled = Err(404, "Not Found",
++                                    "admin API is disabled in this build",
++                                    "invalid_request_error", "not_found");
++  const std::string admin_reply = BuildResponse(admin_disabled);
++#else
+   HttpResponse admin_ui;
+   admin_ui.status = 200;
+   admin_ui.reason = "OK";
+@@ -2341,6 +2348,7 @@ void LoadingResponder::serve() {
+   admin_ui.headers.emplace_back("Cache-Control", "no-store");
+   admin_ui.body = std::string(kModelAdminUiHtml);
+   const std::string admin_reply = BuildResponse(admin_ui);
++#endif
+   // One connection at a time is enough for probes. Read the request head
+   // before replying so closing does not reset an unread request, but bound
+   // the wait: a client that connects and sends nothing must not delay stop().
+@@ -2738,6 +2746,15 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
      response.headers.emplace_back("WWW-Authenticate", "Bearer");
      return response;
    }

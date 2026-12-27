@@ -6,8 +6,10 @@ from __future__ import annotations
 import http.server
 import importlib.util
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -19,7 +21,8 @@ PINNED_COMMIT = "235c2736e5a3eb2a1a9e14245f09733e7db81d3b"
 
 def _load_module(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -89,9 +92,11 @@ class ProvenanceAndSecurityPatchTest(unittest.TestCase):
 
         self.assertIn("MBUFO_DISABLE_ADMIN", patch)
         self.assertIn("src/cli/serve/http_server.cpp", patch)
+        self.assertIn("LoadingResponder::serve", patch)
+        self.assertIn("admin_disabled", patch)
         self.assertIn('req.path == "/admin"', patch)
         self.assertIn('rfind("/admin/"', patch)
-        self.assertIn("return Err(404", patch)
+        self.assertIn("Err(404", patch)
         self.assertIn('"not_found"', patch)
         self.assertIn("std::fabs(", compat)
         self.assertIn("std::rint(", compat)
@@ -105,6 +110,12 @@ class ProvenanceAndSecurityPatchTest(unittest.TestCase):
         self.assertIn("MBUFO_BIN_DIR", build_sh)
         self.assertIn("--skip-oci", build_sh)
         self.assertIn("self-update script must never be packaged", build_sh)
+        self.assertIn("find \"$root\" -name 'mbufo_self_update.sh'", build_sh)
+        self.assertIn("is not the pinned MBufo commit", build_sh)
+        # Dockerfile RUN uses /bin/sh (dash): no bash-only substring expansion.
+        self.assertNotIn("UPSTREAM_COMMIT:0", dockerfile)
+        self.assertIn('*"$UPSTREAM_COMMIT"*)', dockerfile)
+        self.assertIn('test "$UPSTREAM_COMMIT" = "$PINNED_UPSTREAM_COMMIT"', dockerfile)
 
     def test_build_script_interface_and_validation(self) -> None:
         script = MBUFO_DIR / "build.sh"
@@ -131,6 +142,7 @@ class ProvenanceAndSecurityPatchTest(unittest.TestCase):
             (["--configuration", "vulkan"], "unknown configuration"),
             (["--upstream-ref", "v1.9.2"], "40-hex commit"),
             (["--upstream-commit", "main"], "invalid UPSTREAM_COMMIT"),
+            (["--upstream-commit", "0" * 40], "not the pinned MBufo commit"),
             (["--skip-oci", "--skip-packages"], "leave nothing to do"),
             (["--skip-oci"], "requires --bin-dir"),
         )
@@ -181,14 +193,22 @@ class ProvenanceAndSecurityPatchTest(unittest.TestCase):
             "      - strixd-rocm-nightly-gfx1151 >= 10.4.0a20261226\n",
             rendered,
         )
+        self.assertIn("      - libicu74 | libicu76\n", rendered)
+        self.assertIn("      - libgomp1\n", rendered)
+        self.assertIn("      - openssl-libs\n", rendered)
+        self.assertIn("      - libgomp\n", rendered)
         self.assertNotIn("./build/mbufo", rendered)
         self.assertNotIn("${RUNNER_VERSION", rendered)
 
         unpinned = render_nfpm.render(
             template, version="0.1.0", stage_root="/tmp/stage/mbufo"
         )
-        self.assertNotIn("overrides:", unpinned)
+        self.assertIn("overrides:\n", unpinned)
         self.assertIn("depends:\n  - strixd-rocm-nightly-gfx1151\n", unpinned)
+        self.assertIn("      - strixd-rocm-nightly-gfx1151\n", unpinned)
+        self.assertIn("      - libgomp1\n", unpinned)
+        self.assertNotIn("strixd-rocm-nightly-gfx1151 >=", unpinned)
+        self.assertNotIn("strixd-rocm-nightly-gfx1151 (>= ", unpinned)
 
         with self.assertRaises(ValueError):
             render_nfpm.render(
@@ -196,6 +216,26 @@ class ProvenanceAndSecurityPatchTest(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             render_nfpm.render("no placeholders\n", version="1.9.2", stage_root="/tmp/stage")
+
+        cli_result = subprocess.run(
+            [
+                sys.executable,
+                str(MBUFO_DIR / "render_nfpm.py"),
+                "--version",
+                "1.9.2",
+                "--stage-root",
+                "/tmp/stage/mbufo",
+                "--rocm-pin",
+                "10.4.0a20261226",
+            ],
+            input=template,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(cli_result.returncode, 0, cli_result.stderr)
+        self.assertEqual(cli_result.stdout, rendered)
 
 
 class _StubHandler(http.server.BaseHTTPRequestHandler):
@@ -259,6 +299,17 @@ class VerifyAdminDisabledTest(unittest.TestCase):
         finally:
             self._stop(server, thread)
 
+    def test_verifies_listener_owned_by_child(self) -> None:
+        routes: dict[tuple[str, str], tuple[int, bytes]] = {}
+        server, thread = self._server(routes)
+        try:
+            port = server.server_address[1]
+            self.assertTrue(verify_admin._owns_listener(os.getpid(), port))
+            free_port = verify_admin.choose_port("127.0.0.1")
+            self.assertFalse(verify_admin._owns_listener(os.getpid(), free_port))
+        finally:
+            self._stop(server, thread)
+
     def test_rejects_any_non_404_admin_route(self) -> None:
         for method, path, status in (
             ("GET", "/", 200),
@@ -295,21 +346,35 @@ class VerifyAdminDisabledTest(unittest.TestCase):
         finally:
             self._stop(server, thread)
 
-    def test_cli_rejects_missing_binary(self) -> None:
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(MBUFO_DIR / "verify_admin_disabled.py"),
-                "--binary",
-                "/nonexistent/mbufo",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+    def test_cli_rejects_missing_runner_binary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(
+                [sys.executable, str(MBUFO_DIR / "verify_admin_disabled.py")],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("admin-disabled check failed", result.stderr)
+        self.assertIn("bin/mbufo", result.stderr)
+
+    def test_cli_rejects_runner_binary_escaping_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            (root / "bin" / "mbufo").symlink_to("/bin/true")
+            result = subprocess.run(
+                [sys.executable, str(MBUFO_DIR / "verify_admin_disabled.py")],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("escapes or misnames", result.stderr)
 
 
 class DocumentationFollowupTest(unittest.TestCase):
@@ -327,6 +392,7 @@ class DocumentationFollowupTest(unittest.TestCase):
             ".xclbin",
             "scripts/check-drift.py",
             "MBUFO_DISABLE_ADMIN",
+            "LoadingResponder",
             "/admin/update/apply",
             "MIT",
         ):

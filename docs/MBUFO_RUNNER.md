@@ -16,8 +16,11 @@ deserialization) and on a measured advantage over the existing
   the Gufo/third-party attribution.
 - **Pinned commit:** `235c2736e5a3eb2a1a9e14245f09733e7db81d3b`
   (`version.txt`: `1.9.2`). `runners/mbufo/build.sh` and the Dockerfile
-  default to this exact 40-hex commit and reject branch/tag refs:
-  MBufo's fork self-update script re-cuts `mbufo-v*` tags with
+  enforce this exact 40-hex commit and reject branch/tag refs and any
+  other commit; moving the pin requires updating `PROVENANCE.md`,
+  the Dockerfile, `build.sh` and the tests together. `build.sh` also
+  checks the staged `PROVENANCE.md` records the pin. MBufo's fork
+  self-update script re-cuts `mbufo-v*` tags with
   `git fetch --tags --force`, so fork tags are mutable. Fork
   `release-please.yml` and `devlab-smoke.yml` are gated to
   `github.repository == 'gufo-org/gufo'` and do not run on the fork;
@@ -67,26 +70,32 @@ as inference:
 **Fix in this scaffold (fail-closed):**
 
 1. `runners/mbufo/patches/disable-admin.patch` adds a
-   `MBUFO_DISABLE_ADMIN` CMake option and wraps all admin/UI dispatch in
-   `HttpServer::handle_request`: under `-DMBUFO_DISABLE_ADMIN=ON`, any
-   request to `/`, `/admin`, or `/admin/*` (including
-   `/admin/update/apply`, `/admin/download`, `/admin/npu/status`)
-   returns HTTP 404 `{"error":{"code":"not_found",...}}` before any
-   admin handler or API-key check runs. Inference routes, `/health`,
-   `/ready`, `/v1/models` and `/v1/*` remain unaffected.
+   `MBUFO_DISABLE_ADMIN` CMake option and wraps admin/UI dispatch in
+   `HttpServer::handle_request` and the loading-time admin UI in
+   `LoadingResponder::serve`: under `-DMBUFO_DISABLE_ADMIN=ON`, after
+   CLI API-key authorization, GET/HEAD/POST requests to `/`, `/admin`,
+   or `/admin/*` (including `/admin/update/apply`, `/admin/download`,
+   `/admin/npu/status`) return HTTP 404
+   `{"error":{"code":"not_found",...}}` before admin dispatch.
+   `LoadingResponder` likewise returns 404 instead of the admin UI HTML
+   while a model is loading. Inference routes, `/health`, `/ready`,
+   `/v1/models` and `/v1/*` remain unaffected.
 2. The Dockerfile applies the patch with `git apply --check` first
    (build fails closed if the patch does not apply), builds with
    `-DMBUFO_DISABLE_ADMIN=ON`, and removes
    `scripts/mbufo_self_update.sh` from the source tree. The final image
    and package contain no self-update script (`build.sh` also rejects a
    staged tree containing `mbufo_self_update.sh`).
-3. `runners/mbufo/verify_admin_disabled.py` is run at image build time,
-   in the OCI smoke step, and by `build.sh --skip-oci`. It starts the
-   built binary on an ephemeral loopback port with no model/config and
-   asserts 17 routes (`/`, `/admin`, `admin/update/apply` etc.) return
-   HTTP 404 while `/health`, `/v1/models` and `/ready` remain healthy.
-   `tests/test_mbufo_runner.py` also verifies the checker fails if any
-   admin route returns a non-404 status.
+3. `runners/mbufo/verify_admin_disabled.py` is run from the runner root
+   (containing `bin/mbufo`) at image build time, in the OCI smoke step,
+   and by `build.sh --skip-oci`. It resolves `bin/mbufo` under the
+   current runner root, starts it on an ephemeral `127.0.0.1` port with
+   no model/config (the CLI has only `--startup-timeout`, no host or
+   binary path arguments), and asserts 17 routes (`/`, `/admin`,
+   `/admin/update/apply` etc.) return HTTP 404 while `/health`,
+   `/v1/models` and `/ready` remain healthy. `tests/test_mbufo_runner.py`
+   also verifies the checker rejects missing/escaping binaries and fails
+   if any admin route returns a non-404 status.
 
 **Residual / adapter requirements (strixd side):** the gateway still
 does not inject upstream auth, so the MBufo adapter must keep the
@@ -150,10 +159,16 @@ verified flags:
   creates `/usr/local/bin/mbufo-server` instead.
 - Build dependencies found by CMake: ICU, Threads, libcurl, PNG, JPEG,
   pkg-config `libwebp`, OpenSSL Crypto, pkg-config `sndfile`, OpenMP;
-  the runtime `ldd` also needs those system libraries (declared in the
-  OCI image; nfpm packages currently declare only the ROCm base like
-  the existing runners — verify host runtime libs before adding a
-  registry entry).
+  the runtime `ldd` also needs those system libraries. The OCI image
+  installs them, and `render_nfpm.py` emits per-packager `overrides`
+  dependencies alongside the ROCm base: deb `libicu74 | libicu76`,
+  `libcurl4t64 | libcurl4`, `libssl3t64 | libssl3`,
+  `libpng16-16t64 | libpng16-16`, `libjpeg-turbo8 | libjpeg8`,
+  `libwebp7`, `libsndfile1`, `libgomp1`; rpm `libicu`, `libcurl`,
+  `openssl-libs`, `libpng`, `libjpeg-turbo`, `libwebp`, `libsndfile`,
+  `libgomp`. The binary's `libjpeg.so.8` ABI matches Ubuntu 24.04
+  `libjpeg-turbo8`; verify the Debian runtime ABI before registry
+  promotion.
 
 ## LXC 156 build / security / packaging spike (2026-12-27)
 
@@ -190,9 +205,13 @@ pinned SHA-256 from the nightly workflow.
      `POST /admin/update/apply` -> 404, all
      `{"error":{"message":"admin API is disabled in this build",...,
      "code":"not_found"}}`.
-   - `verify_admin_disabled.py --binary ...`:
+   - `(cd <runner-root> && verify_admin_disabled.py)`:
      `MBufo admin-disabled check OK: 17 admin/UI/self-update routes
      returned 404; inference surface healthy`.
+   - Loading-window check with a FIFO-blocked `--model` (before guard:
+     `GET /admin` -> 200 with 233,870-byte admin UI HTML; after guard:
+     `GET /admin`, `/admin/`, `/admin/ui`, `/admin?x=1` -> 404 while
+     other routes return loading 503).
 3. **Package build / install / update / purge (GPU-free, `--skip-oci`):**
    staged the installed tree (binary + licenses + `PROVENANCE.md`) and
    ran `./runners/mbufo/build.sh --skip-oci --bin-dir ... --runner-version
@@ -204,11 +223,14 @@ pinned SHA-256 from the nightly workflow.
      `bin/mbufo-server -> mbufo`, `share/licenses/mbufo/{LICENSE,NOTICE,
      THIRD_PARTY_NOTICES.md,PROVENANCE.md,third-party/}` and
      `share/mbufo/model_mapping.json`; no `mbufo_self_update.sh` or
-     admin script; deb `Depends: strixd-rocm-nightly-gfx1151 (>= 10.4.0a20261226)`;
-     rpm `Requires: strixd-rocm-nightly-gfx1151 >= 10.4.0a20261226`.
+     admin script; deb `Depends: strixd-rocm-nightly-gfx1151 (>= 10.4.0a20261226)`
+     plus the runtime libraries above; rpm `Requires:
+     strixd-rocm-nightly-gfx1151 >= 10.4.0a20261226` plus the runtime
+     libraries above.
    - Debian test (LXC 156): `dpkg -i` 1.9.2 -> `dpkg-query` installed;
-     `mbufo --version` and `verify_admin_disabled.py` pass on the
-     installed binary; `dpkg -i` 1.9.3 updates in place; `dpkg --purge`
+     `mbufo --version` and `verify_admin_disabled.py` (run from the
+     installed runner root) pass on the installed binary; `dpkg -i`
+     1.9.3 updates in place; `dpkg --purge`
      removes `strixd-runner-mbufo` and `/opt/strixd/runners/mbufo`.
    - RPM test (synthetic `--root /tmp/rpmroot`, `--nodeps --noscripts`
      because the host is Debian): `rpm -ivh` 1.9.2 -> `-Uvh` 1.9.3 ->

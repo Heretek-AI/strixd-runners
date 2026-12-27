@@ -8,6 +8,7 @@ FROM ${BASE_IMAGE}
 # patches/disable-admin.patch so the runner never exposes /admin* or the
 # /admin/update/apply self-update route. NPU is not built: FastFlow SDK
 # libhrx.so.0 and external .xclbin kernels are not in the repository.
+ARG PINNED_UPSTREAM_COMMIT=235c2736e5a3eb2a1a9e14245f09733e7db81d3b
 ARG UPSTREAM_COMMIT=235c2736e5a3eb2a1a9e14245f09733e7db81d3b
 ARG RUNNER_VERSION=0.1.0
 ARG BUILD_JOBS=2
@@ -34,6 +35,10 @@ RUN set -eu; \
 # Fetch the exact pinned commit. Fork tags (mbufo-v*) are mutable, so
 # never use UPSTREAM_REF/tag branch cloning here.
 RUN set -eu; \
+    test "$UPSTREAM_COMMIT" = "$PINNED_UPSTREAM_COMMIT" || { \
+      echo "ERROR: MBufo Runner is pinned to $PINNED_UPSTREAM_COMMIT, got $UPSTREAM_COMMIT; update PROVENANCE.md, Dockerfile, build.sh and tests together" >&2; \
+      exit 1; \
+    }; \
     git init /src/mbufo; \
     git -C /src/mbufo remote add origin https://github.com/dardeaw/MBufo; \
     git -C /src/mbufo fetch --depth 1 origin "$UPSTREAM_COMMIT"; \
@@ -44,10 +49,11 @@ RUN set -eu; \
       exit 1; \
     }
 
-# Security blocker: disable /admin*, the browser admin UI at GET /, and
-# the /admin/update/apply self-update surface. Apply both the security
-# patch and the GCC 13 libstdc++ math-overload compatibility patch; fail
-# the build closed if either does not apply cleanly.
+# Security blocker: disable /admin*, the browser admin UI at GET /
+# (including LoadingResponder while a model loads), and the
+# /admin/update/apply self-update surface. Apply both the security patch
+# and the GCC 13 libstdc++ math-overload compatibility patch; fail the
+# build closed if either does not apply cleanly.
 COPY patches/disable-admin.patch patches/gcc13-cmath.patch /tmp/mbufo-patches/
 COPY PROVENANCE.md /tmp/mbufo-patches/PROVENANCE.md
 COPY verify_admin_disabled.py /tmp/mbufo-patches/verify_admin_disabled.py
@@ -98,6 +104,7 @@ RUN set -eu; \
         echo "ERROR: missing attribution file $f" >&2; exit 1; }; \
     done; \
     test -d /opt/strixd/runners/mbufo/share/licenses/mbufo/third-party; \
+    grep -q "$UPSTREAM_COMMIT" /opt/strixd/runners/mbufo/share/licenses/mbufo/PROVENANCE.md; \
     file_out="$(file /opt/strixd/runners/mbufo/bin/mbufo)"; \
     printf '%s\n' "$file_out"; \
     case "$file_out" in \
@@ -120,11 +127,11 @@ RUN set -eu; \
     version_out="$(timeout 30 /opt/strixd/runners/mbufo/bin/mbufo --version)"; \
     printf '%s\n' "$version_out"; \
     case "$version_out" in \
-      *"${UPSTREAM_COMMIT:0:8}"*) ;; \
-      *) echo "ERROR: mbufo --version does not report pinned commit" >&2; exit 1 ;; \
+      *"$UPSTREAM_COMMIT"*) ;; \
+      *) echo "ERROR: mbufo --version does not report pinned commit $UPSTREAM_COMMIT" >&2; exit 1 ;; \
     esac; \
-    python3 /tmp/mbufo-patches/verify_admin_disabled.py \
-      --binary /opt/strixd/runners/mbufo/bin/mbufo --startup-timeout 30; \
+    (cd /opt/strixd/runners/mbufo && \
+      python3 /tmp/mbufo-patches/verify_admin_disabled.py --startup-timeout 30); \
     rm -rf /tmp/mbufo-patches /src/mbufo /src/mbufo/build; \
     getent group strixd >/dev/null || groupadd --system strixd; \
     getent passwd strixd >/dev/null || useradd --system --no-create-home -g strixd -s /usr/sbin/nologin strixd; \

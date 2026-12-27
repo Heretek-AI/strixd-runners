@@ -5,9 +5,11 @@ MBufo always mounts /admin* on the serving port; its fork default has web
 auth disabled and /admin/update/apply executes scripts/mbufo_self_update.sh.
 strixd's gateway does not forward client Authorization upstream, so an
 unpatched MBufo must never be exposed. build.sh and the runner Dockerfile
-build MBufo with -DMBUFO_DISABLE_ADMIN=ON and run this script:
+build MBufo with -DMBUFO_DISABLE_ADMIN=ON and run this script from the
+runner root (for example /opt/strixd/runners/mbufo or a --bin-dir stage):
 
-  * launch the binary on an ephemeral loopback port with no model/config
+  * launch the runner's bin/mbufo on an ephemeral 127.0.0.1 port with no
+    model/config
   * assert every admin/UI/self-update route returns HTTP 404
   * assert the inference surface (/health, /v1/models, /ready) still works
   * terminate the process and fail if anything leaked
@@ -28,6 +30,10 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
+
+LOOPBACK_HOST = "127.0.0.1"
+RUNNER_BINARY_RELATIVE = Path("bin") / "mbufo"
 
 ADMIN_ROUTES = (
     ("GET", "/"),
@@ -69,6 +75,8 @@ def request(
     timeout: float = 3.0,
     body: bytes | None = None,
 ) -> Response:
+    if host != LOOPBACK_HOST:
+        raise ValueError(f"only {LOOPBACK_HOST} is permitted, got {host!r}")
     connection = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
         headers = {"Connection": "close"}
@@ -126,9 +134,53 @@ def verify_inference_surface(host: str, port: int) -> None:
 
 
 def choose_port(host: str) -> int:
+    if host != LOOPBACK_HOST:
+        raise ValueError(f"only {LOOPBACK_HOST} is permitted, got {host!r}")
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind((host, 0))
         return int(sock.getsockname()[1])
+
+
+def _tcp_listen_inodes(port: int) -> set[str]:
+    inodes: set[str] = set()
+    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(name, encoding="ascii") as handle:
+                next(handle, None)
+                for line in handle:
+                    fields = line.split()
+                    if len(fields) < 10 or fields[3] != "0A":
+                        continue
+                    try:
+                        local_port = int(fields[1].rsplit(":", 1)[1], 16)
+                    except (IndexError, ValueError):
+                        continue
+                    if local_port == port:
+                        inodes.add(fields[9])
+        except OSError:
+            continue
+    return inodes
+
+
+def _pid_socket_inodes(pid: int) -> set[str]:
+    inodes: set[str] = set()
+    try:
+        fds = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return inodes
+    for fd in fds:
+        try:
+            target = os.readlink(f"/proc/{pid}/fd/{fd}")
+        except OSError:
+            continue
+        if target.startswith("socket:[") and target.endswith("]"):
+            inodes.add(target[len("socket:[") : -1])
+    return inodes
+
+
+def _owns_listener(pid: int, port: int) -> bool:
+    listeners = _tcp_listen_inodes(port)
+    return bool(listeners) and bool(listeners & _pid_socket_inodes(pid))
 
 
 def wait_for_server(
@@ -147,13 +199,15 @@ def wait_for_server(
             )
         try:
             response = request(host, port, "GET", "/health", timeout=1.0)
-            if response.status == 200:
+            if response.status == 200 and _owns_listener(process.pid, port):
                 return
         except OSError:
             pass
         time.sleep(0.2)
     detail = _read_tail(stderr_path)
-    raise RuntimeError(f"mbufo did not answer /health within {timeout}s: {detail}")
+    raise RuntimeError(
+        f"mbufo did not answer /health with an owned listener within {timeout}s: {detail}"
+    )
 
 
 def _read_tail(path: str, limit: int = 2000) -> str:
@@ -177,9 +231,28 @@ def terminate(process: subprocess.Popen[bytes]) -> None:
         process.wait(timeout=5)
 
 
-def run_check(binary: str, host: str, startup_timeout: float) -> list[tuple[str, str, int]]:
-    if not os.path.isfile(binary) or not os.access(binary, os.X_OK):
-        raise RuntimeError(f"binary is not executable: {binary}")
+def resolve_runner_binary() -> Path:
+    """Resolve bin/mbufo under the current runner root with containment checks."""
+    try:
+        root = Path.cwd().resolve(strict=True)
+        candidate = root / RUNNER_BINARY_RELATIVE
+        resolved = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise RuntimeError(
+            f"runner bin/mbufo not found under {Path.cwd()}: {exc}"
+        ) from exc
+    if not resolved.is_relative_to(root) or resolved.name != RUNNER_BINARY_RELATIVE.name:
+        raise RuntimeError(
+            f"runner binary escapes or misnames the runner root: {candidate}"
+        )
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        raise RuntimeError(f"runner binary is not an executable file: {candidate}")
+    return resolved
+
+
+def run_check(startup_timeout: float) -> list[tuple[str, str, int]]:
+    binary = resolve_runner_binary()
+    host = LOOPBACK_HOST
     port = choose_port(host)
     env = os.environ.copy()
     for name in (
@@ -195,7 +268,7 @@ def run_check(binary: str, host: str, startup_timeout: float) -> list[tuple[str,
         with open(log_path, "wb") as log_handle:
             process = subprocess.Popen(
                 [
-                    binary,
+                    str(binary),
                     "serve",
                     "llm",
                     "--host",
@@ -215,6 +288,8 @@ def run_check(binary: str, host: str, startup_timeout: float) -> list[tuple[str,
                 wait_for_server(host, port, process, startup_timeout, log_path)
                 checked = verify_routes(host, port)
                 verify_inference_surface(host, port)
+                if not _owns_listener(process.pid, port):
+                    raise RuntimeError("launched mbufo no longer owns the probed listener")
                 return checked
             finally:
                 terminate(process)
@@ -224,13 +299,11 @@ def run_check(binary: str, host: str, startup_timeout: float) -> list[tuple[str,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", required=True)
-    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--startup-timeout", type=float, default=20.0)
     args = parser.parse_args(argv)
 
     try:
-        checked = run_check(args.binary, args.host, args.startup_timeout)
+        checked = run_check(args.startup_timeout)
     except (AdminExposureError, RuntimeError, OSError) as exc:
         print(f"ERROR: MBufo admin-disabled check failed: {exc}", file=sys.stderr)
         return 1

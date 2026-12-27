@@ -11,8 +11,8 @@
 # MBufo is an MIT-licensed gufo fork (upstream: dardeaw/MBufo). Fork
 # release automation and the Strix Halo functional CI are disabled on
 # the fork, and fork tags are re-cut by its self-update script, so this
-# Runner builds only from an exact 40-hex commit (default: the pinned
-# commit recorded in runners/mbufo/PROVENANCE.md) and applies the
+# Runner builds only from the pinned 40-hex commit recorded in
+# runners/mbufo/PROVENANCE.md (other refs/commits are rejected) and applies the
 # security patch in patches/disable-admin.patch plus the GCC 13
 # libstdc++ compatibility patch in patches/gcc13-cmath.patch.
 #
@@ -54,7 +54,7 @@ IMAGE="${IMAGE:-ghcr.io/heretek-ai/strixd-runner-mbufo}"
 NFPM_BIN="${NFPM_BIN:-nfpm}"
 CONFIGURATION="${CONFIGURATION:-rocm-gfx1151}"
 PINNED_UPSTREAM_COMMIT="235c2736e5a3eb2a1a9e14245f09733e7db81d3b"
-UPSTREAM_REPO="${UPSTREAM_REPO:-dardeaw/MBufo}"
+UPSTREAM_REPO="dardeaw/MBufo"
 UPSTREAM_REF="${UPSTREAM_REF:-}"
 UPSTREAM_COMMIT="${UPSTREAM_COMMIT:-}"
 ROCM_ARCH="${ROCM_ARCH:-gfx1151}"
@@ -89,21 +89,23 @@ the image is smoke-checked in a container (ELF + ldd + --help +
 tree holds bin/mbufo (+ mbufo-server alias), model_mapping.json and the
 upstream MIT/third-party notice files under share/licenses/mbufo/.
 
-MBufo is an MIT-licensed fork of gufo. This Runner builds only from an
-exact 40-hex upstream commit (default pinned commit
-235c2736e5a3eb2a1a9e14245f09733e7db81d3b) and applies
-patches/disable-admin.patch with -DMBUFO_DISABLE_ADMIN=ON, which
-compiles out every /admin* route, the browser admin UI (GET /) and
-/admin/update/apply self-update surface. The packaged tree never
-includes scripts/mbufo_self_update.sh. NPU is not packaged (no
+MBufo is an MIT-licensed fork of gufo. This Runner builds only from the
+pinned 40-hex upstream commit
+235c2736e5a3eb2a1a9e14245f09733e7db81d3b (other refs/commits are
+rejected) and applies patches/disable-admin.patch with
+-DMBUFO_DISABLE_ADMIN=ON, which compiles out every /admin* route, the
+browser admin UI (GET /) and /admin/update/apply self-update surface.
+The packaged tree never includes scripts/mbufo_self_update.sh (anywhere
+in the staged tree). NPU is not packaged (no
 FastFlow SDK libhrx.so.0 or .xclbin assets in the repository).
 
 Options:
   --configuration <name>  rocm-gfx1151 (the only supported configuration;
                           NPU is intentionally not packaged)
-  --upstream-ref <sha>    Full 40-hex commit to build (tags/branches are
-                          rejected; fork tags are mutable)
-  --upstream-commit <sha> Full 40-hex commit to build (default: pinned)
+  --upstream-ref <sha>    Full 40-hex commit to build; must equal the pinned
+                          commit (tags/branches are rejected)
+  --upstream-commit <sha> Full 40-hex commit to build; must equal the pinned
+                          commit (provenance gate)
   --runner-version <v>    Runner version (see version rules below)
   --rocm-version <v>      ROCm version selecting the base image tag
                           (OCI builds only)
@@ -133,7 +135,7 @@ commit pin is 40-hex, not a version tag). OCI tags additionally map
 Environment: CONFIGURATION, UPSTREAM_REF, UPSTREAM_COMMIT, RUNNER_VERSION,
 ROCM_ARCH, ROCM_VERSION, ROCM_IMAGE, RESOLVE_ROCM_SCRIPT, BASE_IMAGE,
 IMAGE, IMAGE_TAG, CONTAINER_ENGINE, BUILD_JOBS, NFPM_BIN, NFPM_CONFIG,
-OUTPUT_DIR, MBUFO_BIN_DIR, PIN_ROCM_VERSION, UPSTREAM_REPO, PUSH=1.
+OUTPUT_DIR, MBUFO_BIN_DIR, PIN_ROCM_VERSION, PUSH=1.
 EOF
 }
 
@@ -345,6 +347,9 @@ if [ -z "$UPSTREAM_COMMIT" ]; then
   UPSTREAM_COMMIT="$PINNED_UPSTREAM_COMMIT"
 fi
 [[ "$UPSTREAM_COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "invalid UPSTREAM_COMMIT: $UPSTREAM_COMMIT (expected 40 lowercase hex chars)"
+if [ "$UPSTREAM_COMMIT" != "$PINNED_UPSTREAM_COMMIT" ]; then
+  die "UPSTREAM_COMMIT ($UPSTREAM_COMMIT) is not the pinned MBufo commit $PINNED_UPSTREAM_COMMIT; update PROVENANCE.md, Dockerfile, build.sh and tests together when moving the pin"
+fi
 
 # --- Runner version sanitization ---
 # Explicit RUNNER_VERSION (env or flag) wins; otherwise default to
@@ -447,7 +452,8 @@ check_tree_files() {
     [ -f "$root/$required" ] || die "required attribution file missing: $root/$required"
   done
   [ -d "$root/share/licenses/mbufo/third-party" ] || die "required third-party license directory missing: $root/share/licenses/mbufo/third-party"
-  if [ -e "$root/share/licenses/mbufo/third-party/mbufo_self_update.sh" ] || [ -e "$root/scripts/mbufo_self_update.sh" ]; then
+  grep -q "$PINNED_UPSTREAM_COMMIT" "$root/share/licenses/mbufo/PROVENANCE.md" || die "PROVENANCE.md does not record the pinned commit $PINNED_UPSTREAM_COMMIT"
+  if [ -n "$(find "$root" -name 'mbufo_self_update.sh' -print -quit)" ]; then
     die "self-update script must never be packaged in the MBufo Runner"
   fi
 }
@@ -465,7 +471,7 @@ smoke_check_local() {
   *ELF*) log "ELF check: $file_out" ;;
   *) die "not an ELF executable: $bin ($file_out)" ;;
   esac
-  lib_path="${LD_LIBRARY_PATH:-}:$root/bin:/opt/strixd/rocm/current/lib:/opt/strixd/rocm/current/lib64"
+  lib_path="$root/bin:/opt/strixd/rocm/current/lib:/opt/strixd/rocm/current/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   if ldd_out="$(LD_LIBRARY_PATH="$lib_path" timeout 30 ldd "$bin" 2>&1)"; then
     log "ldd output:"
     printf '%s\n' "$ldd_out"
@@ -487,11 +493,14 @@ smoke_check_local() {
   fi
   log "mbufo --version: $version_out"
   case "$version_out" in
-  *"${UPSTREAM_COMMIT:0:8}"*) ;;
-  *) die "mbufo --version does not report pinned commit ${UPSTREAM_COMMIT:0:8}: $version_out" ;;
+  *"$UPSTREAM_COMMIT"*) ;;
+  *) die "mbufo --version does not report pinned commit $UPSTREAM_COMMIT: $version_out" ;;
   esac
-  LD_LIBRARY_PATH="$lib_path" python3 "$DOCKERFILE_DIR/verify_admin_disabled.py" \
-    --binary "$bin" --startup-timeout 30
+  (
+    cd -- "$root"
+    LD_LIBRARY_PATH="$lib_path" python3 "$DOCKERFILE_DIR/verify_admin_disabled.py" \
+      --startup-timeout 30
+  )
 }
 
 # --- OCI build (and staging the runner tree for packaging) ---
@@ -565,7 +574,7 @@ if [ "$skip_oci" = false ]; then
   "$ENGINE" run --rm --entrypoint sh \
     -v "$DOCKERFILE_DIR/verify_admin_disabled.py:/tmp/verify_admin_disabled.py:ro" \
     "$IMAGE:$IMAGE_TAG" -c \
-    'file /opt/strixd/runners/mbufo/bin/mbufo | grep -q ELF && { ldd /opt/strixd/runners/mbufo/bin/mbufo 2>&1 || ldd /opt/strixd/runners/mbufo/bin/mbufo 2>&1 | grep -q "not a dynamic executable"; } && ! ldd /opt/strixd/runners/mbufo/bin/mbufo 2>&1 | grep -q "not found" && timeout 30 /opt/strixd/runners/mbufo/bin/mbufo --help >/dev/null && timeout 30 /opt/strixd/runners/mbufo/bin/mbufo --version && test -f /opt/strixd/runners/mbufo/share/licenses/mbufo/LICENSE && test -f /opt/strixd/runners/mbufo/share/licenses/mbufo/NOTICE && test -f /opt/strixd/runners/mbufo/share/licenses/mbufo/THIRD_PARTY_NOTICES.md && test -f /opt/strixd/runners/mbufo/share/licenses/mbufo/PROVENANCE.md && test -d /opt/strixd/runners/mbufo/share/licenses/mbufo/third-party && python3 /tmp/verify_admin_disabled.py --binary /opt/strixd/runners/mbufo/bin/mbufo --startup-timeout 30'
+    'file /opt/strixd/runners/mbufo/bin/mbufo | grep -q ELF && { ldd /opt/strixd/runners/mbufo/bin/mbufo 2>&1 || ldd /opt/strixd/runners/mbufo/bin/mbufo 2>&1 | grep -q "not a dynamic executable"; } && ! ldd /opt/strixd/runners/mbufo/bin/mbufo 2>&1 | grep -q "not found" && timeout 30 /opt/strixd/runners/mbufo/bin/mbufo --help >/dev/null && timeout 30 /opt/strixd/runners/mbufo/bin/mbufo --version && test -f /opt/strixd/runners/mbufo/share/licenses/mbufo/LICENSE && test -f /opt/strixd/runners/mbufo/share/licenses/mbufo/NOTICE && test -f /opt/strixd/runners/mbufo/share/licenses/mbufo/THIRD_PARTY_NOTICES.md && test -f /opt/strixd/runners/mbufo/share/licenses/mbufo/PROVENANCE.md && test -d /opt/strixd/runners/mbufo/share/licenses/mbufo/third-party && cd /opt/strixd/runners/mbufo && python3 /tmp/verify_admin_disabled.py --startup-timeout 30'
 
   if [ "$push" = true ]; then
     log "Pushing $IMAGE:$IMAGE_TAG ..."
@@ -596,11 +605,10 @@ if [ "$skip_packages" = false ]; then
 
   rendered_config="$workdir/nfpm.yaml"
   python3 "$DOCKERFILE_DIR/render_nfpm.py" \
-    --template "$NFPM_CONFIG" \
-    --output "$rendered_config" \
     --version "$RUNNER_VERSION" \
     --stage-root "$stage_root" \
-    --rocm-pin "$PIN_ROCM_VERSION"
+    --rocm-pin "$PIN_ROCM_VERSION" \
+    < "$NFPM_CONFIG" > "$rendered_config"
 
   pkg_stage="$workdir/packages"
   mkdir -p "$pkg_stage"

@@ -27,7 +27,9 @@ fork tag). Two reproducible patches are applied during the build:
   `/admin`, `/admin/*` (including `/admin/update/apply`,
   `/admin/update/check`, `/admin/download`, `/admin/load`,
   `/admin/eject`, `/admin/settings`, `/admin/npu/status` and the admin
-  auth endpoints). The runner build passes `-DMBUFO_DISABLE_ADMIN=ON`
+  auth endpoints), and makes `LoadingResponder::serve` return 404
+  instead of the admin UI HTML while a model is loading. The runner
+  build passes `-DMBUFO_DISABLE_ADMIN=ON`
   and does not install `scripts/mbufo_self_update.sh`. strixd owns
   signed updates; the unauthenticated admin/self-update surface must
   never be exposed.
@@ -69,5 +71,6 @@ smoke checks are the release gate.
   components).
 - Runtime packages: `strixd-rocm-nightly-gfx1151` plus the Ubuntu 24.04
   shared libraries linked by the binary (ICU, libcurl, OpenSSL, libpng,
-  libjpeg, libwebp, libsndfile, OpenMP). The OCI image installs them;
-  see `docs/MBUFO_RUNNER.md` for the pinned build/spike record.
+  libjpeg, libwebp, libsndfile, OpenMP), declared per packager in the
+  rendered nfpm config; the OCI image installs them. See
+  `docs/MBUFO_RUNNER.md` for the pinned build/spike record.
