@@ -207,6 +207,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     AMDGPU_TARGETS=gfx1151 \
     PATH=/opt/strixd/runners/gufo/bin:/opt/xilinx/xrt/bin:/opt/strixd/rocm/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+COPY runtime_libs.py /opt/gufo/runtime_libs.py
 # Pinned XRT + amdxdna plugin prefix built in stage 1.
 COPY --from=xrt-builder /opt/xilinx/xrt /opt/xilinx/xrt
 # Pinned Loom upstream (hrx-system) export built in stage 2.
@@ -217,7 +218,9 @@ RUN set -eu; \
     apt-get install -y --no-install-recommends \
       build-essential ca-certificates cmake curl ffmpeg file git ninja-build passwd pkg-config python3; \
     rm -rf /var/lib/apt/lists/*; \
-    printf '%s\n' /opt/xilinx/xrt/lib > /etc/ld.so.conf.d/xrt.conf; \
+    mkdir -p /opt/strixd/runners/gufo/lib/runtime; \
+    printf '%s\n' /opt/xilinx/xrt/lib /opt/strixd/runners/gufo/lib/runtime \
+      > /etc/ld.so.conf.d/strixd-runner-gufo.conf; \
     ldconfig
 
 # gufo is a CMake+Cargo build: `cmake --preset release`
@@ -320,6 +323,15 @@ RUN set -eu; \
     else \
       echo "ERROR: libloom_text_embed.so missing from install tree" >&2; exit 1; \
     fi; \
+    python3 /opt/gufo/runtime_libs.py bundle \
+      --out-dir /opt/strixd/runners/gufo/lib/runtime \
+      /opt/strixd/runners/gufo/bin/gufo \
+      /opt/strixd/runners/gufo/lib/gufo/libgufo_npu_xrt.so \
+      /opt/strixd/runners/gufo/lib/gufo/libloom_text_embed.so \
+      /opt/xilinx/xrt/lib/libxrt_coreutil.so.2 \
+      /opt/xilinx/xrt/lib/libxrt_driver_xdna.so.2; \
+    test -n "$(find /opt/strixd/runners/gufo/lib/runtime -maxdepth 1 -type f -name '*.so*' -print -quit)"; \
+    ldconfig; \
     cp /src/gufo/LICENSE /opt/strixd/runners/gufo/bin/LICENSE; \
     file_out="$(file /opt/strixd/runners/gufo/bin/gufo)"; \
     printf '%s\n' "$file_out"; \
@@ -327,7 +339,7 @@ RUN set -eu; \
       *ELF*) ;; \
       *) echo "ERROR: gufo is not an ELF executable" >&2; exit 1 ;; \
     esac; \
-    if ! ldd_out="$(LD_LIBRARY_PATH=/opt/strixd/runners/gufo/lib/gufo:/opt/strixd/rocm/current/lib:/opt/strixd/rocm/current/lib64 \
+    if ! ldd_out="$(LD_LIBRARY_PATH=/opt/strixd/runners/gufo/lib/runtime:/opt/strixd/runners/gufo/lib/gufo:/opt/strixd/rocm/current/lib:/opt/strixd/rocm/current/lib64 \
       ldd /opt/strixd/runners/gufo/bin/gufo 2>&1)"; then \
       case "$ldd_out" in \
         *"not a dynamic executable"*) printf '%s\n' "$ldd_out" ;; \
@@ -356,6 +368,7 @@ RUN set -eu; \
     timeout 30 /opt/strixd/runners/gufo/bin/gufo --version; \
     getent group strixd >/dev/null || groupadd --system strixd; \
     getent passwd strixd >/dev/null || useradd --system --no-create-home -g strixd -s /usr/sbin/nologin strixd; \
+    chgrp -R strixd /opt/strixd/runners/gufo/lib/runtime; \
     if getent group render >/dev/null; then usermod -aG render strixd; fi; \
     if getent group video >/dev/null; then usermod -aG video strixd; fi; \
     rm -rf /src/gufo /opt/gufo "$HOME/.rustup" "$HOME/.cargo"

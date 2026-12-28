@@ -1979,3 +1979,104 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
   and `--served-model-name`/readiness/flags adapter; do not adopt
   `--multi-model` as default; `NpuDeviceLock` is per-process only so
   strixd must own cross-process NPU exclusivity.
+
+## Packaging remediation 2026-12-28 — gufo bundled runtime libs (issue #242)
+
+- **Root cause:** the native `.deb`/`.rpm` declared only
+  `libgomp1`/`libgomp` and `ffmpeg`, while the Ubuntu 24.04-built
+  `gufo` binary `NEEDED` `libicuuc.so.74`, `libicui18n.so.74`,
+  `libwebp.so.7` and `libopus.so.0` (plus their closure, e.g.
+  `libicudata.so.74`, `libsharpyuv.so.0`). On Ubuntu 26.04 (ICU 78)
+  the installed runner failed at load time with exit 127.
+- **Fix:** `runners/gufo/runtime_libs.py bundle` (run in Dockerfile
+  final stage) copies the non-system, non-ROCm/XRT `ldd` closure of
+  `bin/gufo`, `lib/gufo/*.so` and the XRT libs into
+  `/opt/strixd/runners/gufo/lib/runtime`. The package ships that
+  private directory, `/etc/ld.so.conf.d/strixd-runner-gufo.conf` and a
+  postinstall `ldconfig`; it keeps the declared `libgomp1`/`libgomp`
+  and `ffmpeg` runtime deps and does not pin a versioned ICU package
+  (unavailable across Ubuntu 24.04/26.04). `build.sh --skip-oci`
+  validates the supplied tree with `runtime_libs.py check` and fails
+  closed on unbundled/private-path dependencies; the OCI staging copies
+  `/opt/strixd/runners/gufo/lib/runtime/` as well as `bin/` and
+  `lib/gufo/`.
+- **Verified locally (2026-12-28):** packaged a supplied tree from the
+  host-installed `gufo 0.45.0` plus Ubuntu 24.04 ICU 74/webp/opus
+  libraries with nfpm 2.49.2 (`.deb` 240 MB, `.rpm` 242 MB); extracted
+  in a clean `ubuntu:26.04` container with the ROCm base bind-mounted,
+  postinstall `ldconfig` made `ldd /opt/strixd/runners/gufo/bin/gufo`
+  resolve `libicuuc.so.74`, `libicui18n.so.74`, `libopus.so.0` and
+  `libwebp.so.7` from `/opt/strixd/runners/gufo/lib/runtime/` and
+  `gufo --version` exited 0. Full OCI build (XRT + gufo compile) was
+  not run locally.
+
+## Packaging remediation 2026-12-28 — gufo native XRT/xdna payload (issue #243)
+
+- **Root cause:** the Dockerfile stage 1 built the pinned XRT +
+  amdxdna plugin into `/opt/xilinx/xrt` and copied it only into the
+  OCI image; `nfpm.yaml` packaged only `bin/` and `lib/gufo/`, so the
+  installed NPU module `libgufo_npu_xrt.so` could not resolve
+  `libxrt_coreutil.so.2` on native installs and no `ld.so` path existed
+  for the plugin.
+- **Fix:** `build.sh` now copies `/opt/xilinx/xrt/` out of the OCI
+  image into the staged tree (`xrt/`), validates
+  `libxrt_coreutil.so.2` and `libxrt_driver_xdna.so.2` (including the
+  `--skip-oci` supplied-tree path and both `rocm-gfx1151` and
+  `rocm-gfx1151-npu` configurations, failing closed on a missing
+  payload), and the renderer maps `./build/gufo/xrt/` to
+  `/opt/xilinx/xrt`. The package ships that prefix, ships
+  `/etc/ld.so.conf.d/strixd-runner-gufo.conf` listing both
+  `/opt/strixd/runners/gufo/lib/runtime` and `/opt/xilinx/xrt/lib`,
+  and runs `ldconfig` in its postinstall script. The OCI smoke check
+  also asserts the bundled runtime directory is non-empty.
+- **Verified locally (2026-12-28):** rendered `.deb`/`.rpm` contain
+  `/opt/xilinx/xrt/lib/{libxrt_coreutil.so.2,libxrt_driver_xdna.so.2}`,
+  the ld.so conf and postinstall; clean `ubuntu:26.04` install with the
+  ROCm base mounted resolved `libxrt_coreutil.so.2` from
+  `/opt/xilinx/xrt/lib/` for `libgufo_npu_xrt.so` (host-built stub XRT
+  libs) and `gufo --version` exited 0. Real XRT/amdxdna hardware NPU
+  compute was not run; full OCI build was not run locally.
+
+## Packaging remediation 2026-12-28 — project-maya maya.sh launcher + server tree (issue #235)
+
+- **Root cause:** strixd's `project-maya` adapter execs `maya.sh`
+  (`crates/strixd-runtime/src/adapters.rs`), but the Runner packaged
+  only the compiled engines `maya`, `maya-ds4`, `maya-mm3` — no
+  `maya.sh` and none of the Python server tree (`maya.py`, `setup.py`,
+  `serve/`, `tools/`). Upstream `maya.sh` also creates its private
+  `.venv` inside its own directory, which fails under a read-only
+  `/opt` DynamicUser service.
+- **Fix:** `runners/project-maya/maya.sh` is an adapted launcher (based
+  on upstream `maya.sh` at pinned `mw00/project-maya@51748ca0ee99`):
+  it resolves `../lib/project-maya`, requires Python >= 3.10, runs the
+  shipped `maya.py` directly with system `python3` (exports `MAYA_SH=1`
+  so maya.py does not re-exec maya.sh, `PYTHONDONTWRITEBYTECODE=1` so
+  nothing writes `.pyc` under `/opt`, and provides a writable `HOME`
+  fallback when the service's HOME is missing/unwritable). The
+  Dockerfile installs the launcher at
+  `/opt/strixd/runners/project-maya/bin/maya.sh`, ships the upstream
+  Python tree (`maya.py`, `setup.py`, `VERSION`, `serve/`, `tools/`,
+  `data/`, `third_party/`, MIT `LICENSE`) under
+  `/opt/strixd/runners/project-maya/lib/project-maya/`, creates
+  `build/` and `build-hip/` engine symlinks to `bin/{maya,maya-ds4,
+  maya-mm3}` so upstream `maya.py` resolves its installed engines, and
+  installs `python3-jinja2` (the server imports jinja2 at startup; the
+  rest of the server is stdlib plus lazy optional vision modules).
+  `nfpm.yaml` packages both `bin/` and `lib/project-maya/` and the
+  renderer declares `python3` + `python3-jinja2` deps for deb and rpm
+  (`python3-venv` is not needed). `build.sh --skip-oci` takes a tree
+  root (`bin/` + `lib/project-maya/`), validates the launcher/tree
+  files and runs `maya.sh --help` while asserting no `.venv` is
+  created in the staged bin dir.
+- **Verified locally (2026-12-28):** extracted the upstream pinned
+  tree to a read-only bind mount with only `python3` + `python3-jinja2`
+  installed in clean `ubuntu:24.04`; `bin/maya.sh --help` exited 0 and
+  `import serve.server` succeeded with no `.venv` created. Packaged a
+  real upstream tree + stub binaries with nfpm 2.49.2: `.deb`/`.rpm`
+  contain `/opt/strixd/runners/project-maya/bin/maya.sh` (0755),
+  `lib/project-maya/{maya.py,setup.py,VERSION,serve/,tools/,...}`, and
+  deb/rpm dependencies `python3`, `python3-jinja2`; `build.sh
+  --skip-oci` fails closed when the supplied tree lacks the launcher
+  tree. Full OCI build/compile and a live model launch were not run
+  locally. No strixd adapter change is required: native/container
+  launches keep resolving `maya.sh` from the runner bin dir/PATH.

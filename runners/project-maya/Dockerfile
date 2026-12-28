@@ -22,8 +22,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      build-essential ca-certificates cmake curl file git ninja-build passwd python3 unzip; \
+      build-essential ca-certificates cmake curl file git ninja-build passwd python3 python3-jinja2 unzip; \
     rm -rf /var/lib/apt/lists/*
+
+# Read-only-/opt-safe launcher: runs the shipped maya.py with the
+# system Python (3.10+) and never creates a .venv inside /opt.
+COPY maya.sh /opt/strixd/runners/project-maya/bin/maya.sh
 
 # project-maya is a CMake build: the engines (maya, maya-ds4, maya-mm3)
 # are the targets upstream's own docker/Dockerfile builds, compiled
@@ -83,6 +87,24 @@ RUN set -eu; \
     mkdir -p /opt/strixd/runners/project-maya/bin; \
     cp /src/project-maya/build/maya /src/project-maya/build/maya-ds4 \
       /src/project-maya/build/maya-mm3 /opt/strixd/runners/project-maya/bin/; \
+    mkdir -p /opt/strixd/runners/project-maya/lib/project-maya/build-hip \
+      /opt/strixd/runners/project-maya/lib/project-maya/build; \
+    cp /src/project-maya/maya.py /src/project-maya/setup.py /src/project-maya/VERSION \
+      /opt/strixd/runners/project-maya/lib/project-maya/; \
+    cp -a /src/project-maya/serve /src/project-maya/tools /src/project-maya/data \
+      /src/project-maya/third_party /opt/strixd/runners/project-maya/lib/project-maya/; \
+    ln -sfn ../../../bin/maya /opt/strixd/runners/project-maya/lib/project-maya/build-hip/maya; \
+    ln -sfn ../../../bin/maya-ds4 /opt/strixd/runners/project-maya/lib/project-maya/build-hip/maya-ds4; \
+    ln -sfn ../../../bin/maya-mm3 /opt/strixd/runners/project-maya/lib/project-maya/build-hip/maya-mm3; \
+    ln -sfn ../../../bin/maya /opt/strixd/runners/project-maya/lib/project-maya/build/maya; \
+    ln -sfn ../../../bin/maya-ds4 /opt/strixd/runners/project-maya/lib/project-maya/build/maya-ds4; \
+    ln -sfn ../../../bin/maya-mm3 /opt/strixd/runners/project-maya/lib/project-maya/build/maya-mm3; \
+    chmod 0755 /opt/strixd/runners/project-maya/bin/maya.sh; \
+    test -x /opt/strixd/runners/project-maya/bin/maya.sh; \
+    test -f /opt/strixd/runners/project-maya/lib/project-maya/maya.py; \
+    test -f /opt/strixd/runners/project-maya/lib/project-maya/serve/server.py; \
+    test -f /opt/strixd/runners/project-maya/lib/project-maya/tools/maya_names.py; \
+    test -f /opt/strixd/runners/project-maya/lib/project-maya/tools/maya_quants.py; \
     cp /src/project-maya/LICENSE /opt/strixd/runners/project-maya/bin/LICENSE; \
     file_out="$(file /opt/strixd/runners/project-maya/bin/maya)"; \
     printf '%s\n' "$file_out"; \
@@ -140,6 +162,8 @@ RUN set -eu; \
     fi; \
     timeout 30 /opt/strixd/runners/project-maya/bin/maya --help; \
     timeout 30 /opt/strixd/runners/project-maya/bin/maya-ds4 --version; \
+    timeout 30 /opt/strixd/runners/project-maya/bin/maya.sh --help; \
+    test ! -e /opt/strixd/runners/project-maya/bin/.venv; \
     getent group strixd >/dev/null || groupadd --system strixd; \
     getent passwd strixd >/dev/null || useradd --system --no-create-home -g strixd -s /usr/sbin/nologin strixd; \
     if getent group render >/dev/null; then usermod -aG render strixd; fi; \

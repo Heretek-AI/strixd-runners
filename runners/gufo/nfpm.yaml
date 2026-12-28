@@ -20,3 +20,17 @@ contents:
     dst: /opt/strixd/runners/gufo/lib/gufo
     file_info:
       mode: 0755
+  - src: ./build/gufo/lib/runtime/
+    dst: /opt/strixd/runners/gufo/lib/runtime
+    file_info:
+      mode: 0755
+  - src: ./build/gufo/xrt/
+    dst: /opt/xilinx/xrt
+    file_info:
+      mode: 0755
+  - src: ./runners/gufo/strixd-runner-gufo.conf
+    dst: /etc/ld.so.conf.d/strixd-runner-gufo.conf
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: ./runners/gufo/postinstall.sh
