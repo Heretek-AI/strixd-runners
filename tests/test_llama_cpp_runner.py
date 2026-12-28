@@ -184,6 +184,138 @@ class PinnedReleaseMetadataTest(unittest.TestCase):
         self.assertIn('"${build_args[@]}"', block)
 
 
+class WorkflowPinnedMetadataTest(unittest.TestCase):
+    def test_changes_matrix_pins_llama_cpp_metadata(self) -> None:
+        workflow = (
+            REPO_ROOT / ".github" / "workflows" / "nightly-build.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn('release_json="$(cat runners/llama-cpp/release.json)"', workflow)
+        self.assertIn('runners_json="$(cat runners.json)"', workflow)
+        self.assertIn('$rel.configurations[$entry.configuration]', workflow)
+        self.assertIn('$pin.repository_commit // $rel.llama_cpp_commit', workflow)
+        self.assertIn('($force == true)', workflow)
+        marker = "--argjson force \"$force_mode\" '"
+        start = workflow.index(marker) + len(marker)
+        end = workflow.index("')", start)
+        program = workflow[start:end]
+
+        release = json.loads(RELEASE_JSON.read_text(encoding="utf-8"))
+        runners = json.loads((REPO_ROOT / "runners.json").read_text(encoding="utf-8"))
+        sample = [
+            {
+                "id": "libosmos-rocm-gfx1151",
+                "engine": "libosmos",
+                "upstream_repo": "mrsirg97-rgb/libosmos",
+                "configuration": "rocm-gfx1151",
+                "recipe_dir": "runners/libosmos",
+                "upstream_sha": "live-sha",
+                "upstream_tag": "live-tag",
+                "rocm_version": "10.4.0a20261227",
+                "rocm_url": "https://example.invalid/rocm",
+                "rocm_filename": "therock.tar.gz",
+            },
+            {
+                "id": "llama-cpp-vulkan",
+                "engine": "llama-cpp",
+                "upstream_repo": "ggml-org/llama.cpp",
+                "configuration": "vulkan",
+                "recipe_dir": "runners/llama-cpp",
+                "upstream_sha": "live-llama-sha",
+                "upstream_tag": "v9.9.9",
+                "rocm_version": None,
+                "rocm_url": None,
+                "rocm_filename": None,
+            },
+        ]
+
+        def run(force: bool, runners_obj: dict) -> list[dict]:
+            result = subprocess.run(
+                [
+                    "jq",
+                    "-c",
+                    "--argjson",
+                    "rel",
+                    json.dumps(release),
+                    "--argjson",
+                    "runners",
+                    json.dumps(runners_obj),
+                    "--argjson",
+                    "force",
+                    "true" if force else "false",
+                    program,
+                ],
+                input=json.dumps(sample),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        normal = run(False, runners)
+        by_id = {entry["id"]: entry for entry in normal}
+        self.assertEqual(by_id["libosmos-rocm-gfx1151"]["upstream_tag"], "live-tag")
+        self.assertEqual(by_id["libosmos-rocm-gfx1151"]["upstream_sha"], "live-sha")
+        self.assertEqual(by_id["llama-cpp-rocm-gfx1151"]["upstream_tag"], "b1420")
+        self.assertEqual(
+            by_id["llama-cpp-rocm-gfx1151"]["upstream_sha"],
+            "24834bb28d43da9f2803a1c8e1aa5e1a77157675",
+        )
+        self.assertEqual(by_id["llama-cpp-vulkan"]["upstream_tag"], "b13731")
+        self.assertEqual(
+            by_id["llama-cpp-vulkan"]["upstream_sha"], LLAMA_COMMIT
+        )
+        for entry in normal:
+            if entry["engine"] == "llama-cpp":
+                self.assertNotIn("v9.9.9", entry.get("upstream_tag") or "")
+                self.assertNotIn("live-llama-sha", entry.get("upstream_sha") or "")
+
+        updated = json.loads(json.dumps(runners))
+        for entry in updated["runners"]:
+            if entry["engine"] == "llama-cpp":
+                entry["channels"]["nightly"]["version"] = release["configurations"][
+                    entry["configuration"]
+                ]["tag"]
+        normal_unchanged = run(False, updated)
+        self.assertEqual(
+            [entry["id"] for entry in normal_unchanged],
+            ["libosmos-rocm-gfx1151"],
+        )
+
+        forced = run(True, updated)
+        forced_by_id = {entry["id"]: entry for entry in forced}
+        self.assertIn("llama-cpp-rocm-gfx1151", forced_by_id)
+        self.assertIn("llama-cpp-vulkan", forced_by_id)
+        self.assertEqual(forced_by_id["llama-cpp-rocm-gfx1151"]["upstream_tag"], "b1420")
+        self.assertEqual(forced_by_id["llama-cpp-vulkan"]["upstream_tag"], "b13731")
+
+    def test_publish_collect_uses_pinned_llama_cpp_tag(self) -> None:
+        workflow = (
+            REPO_ROOT / ".github" / "workflows" / "nightly-build.yml"
+        ).read_text(encoding="utf-8")
+        collect_start = workflow.index("Collect built targets")
+        collect_end = workflow.index("Stage release assets", collect_start)
+        collect = workflow[collect_start:collect_end]
+        self.assertIn('release_json="$(cat runners/llama-cpp/release.json)"', collect)
+        self.assertIn(
+            '.configurations[$cfg].tag // empty', collect
+        )
+        self.assertIn('if [[ "$engine" = "llama-cpp" ]]', collect)
+        self.assertIn('elif [[ "$id" = "rocm-nightly-gfx1151" ]]', collect)
+        self.assertIn('version_val="${upstream_tag:-}"', collect)
+        self.assertIn(".engine // """, collect)
+        self.assertIn(".configuration // """, collect)
+        # Build dispatch: pinned matrix tag drives UPSTREAM_TAG; only
+        # non-llama engines receive --upstream-ref/--rocm-version.
+        build_start = workflow.index("Dispatch engine build")
+        build_end = workflow.index("Report produced packages", build_start)
+        build = workflow[build_start:build_end]
+        self.assertIn('if [ "$ENGINE" != "llama-cpp" ]', build)
+        self.assertIn('build_args=(--upstream-ref "$upstream_ref" "${build_args[@]}")', build)
+        self.assertIn('--configuration "$CONFIGURATION" "${build_args[@]}"', build)
+
+
 class BuildScriptCliTest(unittest.TestCase):
     def test_help_lists_configurations(self) -> None:
         result = subprocess.run(
@@ -204,6 +336,27 @@ class BuildScriptCliTest(unittest.TestCase):
             "pinned",
         ):
             self.assertIn(needle, result.stdout)
+
+    def test_value_options_reject_missing_value(self) -> None:
+        for option in (
+            "--configuration",
+            "--runner-version",
+            "--bin-dir",
+            "--output-dir",
+            "--image",
+            "--tag",
+        ):
+            with self.subTest(option=option):
+                result = subprocess.run(
+                    ["bash", str(BUILD_SH), option],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"ERROR: {option} needs a value", result.stderr)
 
     def test_rejects_unsupported_and_unknown_configurations(self) -> None:
         cases = (

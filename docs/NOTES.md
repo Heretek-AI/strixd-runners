@@ -2265,7 +2265,13 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
 - **Workflow coupling:** `.github/workflows/nightly-build.yml` skips
   the ROCm nightly base-tag wait and strips `--rocm-version`/
   `--upstream-ref` for `llama-cpp` (the pinned archive owns both; other
-  engines unchanged). `scripts/stage-release-assets.sh` comment updated
+  engines unchanged). The `changes` job derives llama-cpp matrix
+  `upstream_tag`/`upstream_sha` from `runners/llama-cpp/release.json`
+  and normal runs only include a llama-cpp target when its pinned tag
+  differs from the current nightly registry version (force_all/targets
+  still overrides); `publish` `collect` reads the pinned tag again for
+  llama-cpp ids so `runners.json` records `b1420`/`b13731` instead of a
+  live upstream tag. `scripts/stage-release-assets.sh` comment updated
   from the historical ~2.2 GiB llama-cpp pair to the 2 GiB rule.
 - **Verified locally (2026-12-28):**
   - `fetch_release.py` ran against the real downloaded b1420 archive +
@@ -2286,7 +2292,7 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
     replaced the output dir); fixed by copying the executable helper's
     mode onto the staging dir before the atomic rename and covered by a
     mode assertion in the tests.
-  - New `tests/test_llama_cpp_runner.py` (25 cases): pinned metadata,
+  - New `tests/test_llama_cpp_runner.py` (28 cases): pinned metadata,
     provenance/license files, removal of source-build tokens, workflow
     decoupling, CLI configuration/flag rejection, fake-curl good/bad
     SHA, missing assets, tampered checksums/qualification, manifest

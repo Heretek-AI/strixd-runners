@@ -87,7 +87,9 @@ jobs:
             exit 0
           fi
           matrix="$(./scripts/check-upstream-changes.sh | jq -c .)"
+          force_mode=false
           if [ "${FORCE_ALL:-false}" = "true" ] || [ -n "${FORCE_TARGETS:-}" ]; then
+            force_mode=true
             echo "::notice::force_all/targets requested; emitting the full target matrix."
             fetched='{}'
             while IFS= read -r repo; do
@@ -119,6 +121,45 @@ jobs:
                     rocm_url: ($rocm.url // null),
                     rocm_filename: ($rocm.filename // null) } ]' runners.json)"
           fi
+          # llama-cpp metadata is owned by the pinned release.json, never by
+          # live upstream tag/sha movements. Normal runs rebuild a llama-cpp
+          # target only when its pinned tag differs from the current nightly
+          # version; force_all/targets keeps the override behavior.
+          release_json="$(cat runners/llama-cpp/release.json)"
+          runners_json="$(cat runners.json)"
+          matrix="$(printf '%s' "$matrix" | jq -c \
+            --argjson rel "$release_json" \
+            --argjson runners "$runners_json" \
+            --argjson force "$force_mode" '
+              . as $matrix
+              | ($matrix | map(select(.engine == "llama-cpp"))
+                  | map({key: .id, value: .}) | from_entries) as $existing
+              | ($runners.runners | map(select(.engine == "llama-cpp"))
+                  | map(
+                      . as $entry
+                      | ($rel.configurations[$entry.configuration]
+                          // error("missing pinned release config for " + $entry.id)) as $pin
+                      | ($pin.tag // error("missing pinned tag for " + $entry.id)) as $tag
+                      | select(
+                          ($force == true)
+                          or ($tag != ($entry.channels.nightly.version // ""))
+                        )
+                      | {
+                          id: $entry.id,
+                          engine: $entry.engine,
+                          upstream_repo: $entry.upstream_repo,
+                          configuration: $entry.configuration,
+                          recipe_dir: $entry.recipe_dir,
+                          upstream_tag: $tag,
+                          upstream_sha: ($pin.repository_commit // $rel.llama_cpp_commit // null),
+                          rocm_version: (($existing[$entry.id] // {}).rocm_version // null),
+                          rocm_url: (($existing[$entry.id] // {}).rocm_url // null),
+                          rocm_filename: (($existing[$entry.id] // {}).rocm_filename // null)
+                        }
+                    )
+                ) as $pinned
+              | ($matrix | map(select(.engine != "llama-cpp"))) + $pinned
+            ')"
           if [ -n "${FORCE_TARGETS:-}" ]; then
             if [ -z "$(printf '%s' "$FORCE_TARGETS" | tr -d '[:space:],')" ]; then
               echo "ERROR: targets input contains no target ids" >&2
@@ -418,9 +459,10 @@ jobs:
           PKG_DIR: ${{ runner.temp }}/packages
         run: |
           set -euo pipefail
+          release_json="$(cat runners/llama-cpp/release.json)"
           out="$RUNNER_TEMP/built.json"
           printf '[]' > "$out"
-          while IFS=$'\037' read -r id upstream_tag upstream_sha rocm_version; do
+          while IFS=$'\037' read -r id upstream_tag upstream_sha rocm_version engine configuration; do
             [ -n "$id" ] || continue
             target_dir="$PKG_DIR/packages-$id"
             deb="$(find "$target_dir" -type f -name '*.deb' 2>/dev/null | sort | head -n 1)"
@@ -429,7 +471,10 @@ jobs:
               exit 1
             fi
             sha="$(sha256sum "$deb" | awk '{print $1}')"
-            if [ "$id" = "rocm-nightly-gfx1151" ]; then
+            if [[ "$engine" = "llama-cpp" ]]; then
+              version_val="$(printf '%s' "$release_json" | jq -r --arg cfg "$configuration" '.configurations[$cfg].tag // empty')"
+              [ -n "$version_val" ] || { echo "ERROR: no pinned release tag for llama-cpp ${id} (${configuration})" >&2; exit 1; }
+            elif [[ "$id" = "rocm-nightly-gfx1151" ]]; then
               version_val="$rocm_version"
             else
               version_val="${upstream_tag:-}"
@@ -441,7 +486,7 @@ jobs:
               '. + [{id: $id, version: $version, sha256: $sha256, deb: $deb}]' \
               "$out" > "$out.tmp" && mv "$out.tmp" "$out"
             echo "Collected ${id}: $(basename -- "$deb") sha256=$sha version=$version_val"
-          done < <(printf '%s' "$MATRIX_JSON" | jq -r '.[] | [.id, (.upstream_tag // ""), (.upstream_sha // ""), (.rocm_version // "")] | join("\u001f")')
+          done < <(printf '%s' "$MATRIX_JSON" | jq -r '.[] | [.id, (.upstream_tag // ""), (.upstream_sha // ""), (.rocm_version // ""), (.engine // ""), (.configuration // "")] | join("\u001f")')
           count="$(jq 'length' "$out")"
           if [ "$count" -gt 0 ]; then
             echo "has_built=true" >> "$GITHUB_OUTPUT"

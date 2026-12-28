@@ -102,17 +102,17 @@ push_image() {
 need() { [[ "$#" -ge 2 ]] || { echo "ERROR: $1 needs a value" >&2; exit 2; }; }
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
-  --configuration) need "$1" "$@"; CONFIGURATION="$2"; shift 2 ;;
+  --configuration) need "$@"; CONFIGURATION="$2"; shift 2 ;;
   --configuration=*) CONFIGURATION="${1#*=}"; shift ;;
-  --runner-version) need "$1" "$@"; RUNNER_VERSION="$2"; runner_version_explicit=true; shift 2 ;;
+  --runner-version) need "$@"; RUNNER_VERSION="$2"; runner_version_explicit=true; shift 2 ;;
   --runner-version=*) RUNNER_VERSION="${1#*=}"; runner_version_explicit=true; shift ;;
-  --bin-dir) need "$1" "$@"; LLAMA_BIN_DIR="$2"; shift 2 ;;
+  --bin-dir) need "$@"; LLAMA_BIN_DIR="$2"; shift 2 ;;
   --bin-dir=*) LLAMA_BIN_DIR="${1#*=}"; shift ;;
-  --output-dir) need "$1" "$@"; OUTPUT_DIR="$2"; shift 2 ;;
+  --output-dir) need "$@"; OUTPUT_DIR="$2"; shift 2 ;;
   --output-dir=*) OUTPUT_DIR="${1#*=}"; shift ;;
-  --image) need "$1" "$@"; IMAGE="$2"; shift 2 ;;
+  --image) need "$@"; IMAGE="$2"; shift 2 ;;
   --image=*) IMAGE="${1#*=}"; shift ;;
-  --tag) need "$1" "$@"; IMAGE_TAG="$2"; shift 2 ;;
+  --tag) need "$@"; IMAGE_TAG="$2"; shift 2 ;;
   --tag=*) IMAGE_TAG="${1#*=}"; shift ;;
   --push) push=true; shift ;;
   --skip-oci) skip_oci=true; shift ;;
