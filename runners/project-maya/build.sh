@@ -430,7 +430,7 @@ OUTPUT_DIR="$(cd -- "$OUTPUT_DIR" && pwd)"
 # `maya-ds4 --version`; maya-mm3 has no --help/--version flag (its
 # usage exits 2), so it gets the ELF/ldd checks only (verified R4).
 stage_launcher_assets() {
-  local root="$1" bin="$1/bin" lib="$1/lib/project-maya" engine
+  local bin="$1/bin" lib="$1/lib/project-maya" engine
   mkdir -p "$bin" "$lib"
   [[ -x "$bin/maya" ]] || die "staged maya is missing or not executable: $bin/maya"
   [[ -x "$bin/maya-ds4" ]] || die "staged maya-ds4 is missing or not executable: $bin/maya-ds4"

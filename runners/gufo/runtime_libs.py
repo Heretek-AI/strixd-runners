@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -51,10 +52,7 @@ EXTERNAL_PREFIXES = (
     "/opt/strixd/runners/",
 )
 XRT_REQUIRED_LIBS = ("libxrt_coreutil.so.2", "libxrt_driver_xdna.so.2")
-# Bundled libraries live under the Runner's private directory: owner/group
-# read (+ directory search) only, never world-readable.
-FILE_MODE = 0o640
-DIR_MODE = 0o750
+SONAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 
 
 def fail(message: str) -> "SystemExit":
@@ -62,13 +60,47 @@ def fail(message: str) -> "SystemExit":
     return SystemExit(1)
 
 
+def _allowed_roots() -> tuple[Path, ...]:
+    candidates = (
+        Path("/opt"),
+        Path("/usr"),
+        Path("/lib"),
+        Path("/lib64"),
+        Path("/tmp"),
+        Path("/var/tmp"),
+        Path.cwd(),
+    )
+    roots: list[Path] = []
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve(strict=True)
+        except OSError:
+            continue
+        roots.append(resolved)
+    return tuple(roots)
+
+
+def _safe_path(path: Path, label: str) -> Path:
+    """Resolve *path* and require containment in trusted filesystem roots."""
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError(f"{label} not found: {path}: {exc}") from exc
+    if not any(resolved == root or resolved.is_relative_to(root) for root in _allowed_roots()):
+        raise ValueError(f"{label} is outside allowed roots: {resolved}")
+    return resolved
+
+
 def ldd_dependencies(
     binary: Path, *, env: dict[str, str] | None = None
 ) -> list[tuple[str, str | None]]:
     """Return ``(soname, resolved_path_or_None)`` from ``ldd BINARY``."""
+    safe_binary = _safe_path(binary, "binary")
+    if not safe_binary.is_file():
+        raise ValueError(f"binary is not a file: {safe_binary}")
     try:
         result = subprocess.run(
-            ["ldd", str(binary)],
+            ["ldd", "--", str(safe_binary)],
             capture_output=True,
             text=True,
             timeout=120,
@@ -104,22 +136,26 @@ def _is_packaged_soname(soname: str) -> bool:
 
 
 def _validate_soname(soname: str) -> None:
-    if "/" in soname or soname in ("", ".", ".."):
+    if not SONAME_RE.fullmatch(soname) or soname in (".", ".."):
         raise ValueError(f"invalid shared library name: {soname!r}")
 
 
 def _copy_library(
     source: Path, soname: str, out_dir: Path, copied: dict[str, str]
 ) -> None:
+    _validate_soname(soname)
+    safe_source = _safe_path(source, "library source")
+    safe_out = _safe_path(out_dir, "bundle output directory")
     previous = copied.get(soname)
     if previous is not None:
-        if previous != str(source):
-            raise ValueError(f"ambiguous {soname}: {previous} and {source}")
+        if previous != str(safe_source):
+            raise ValueError(f"ambiguous {soname}: {previous} and {safe_source}")
         return
-    destination = out_dir / soname
-    shutil.copyfile(source, destination)
-    os.chmod(destination, FILE_MODE)
-    copied[soname] = str(source)
+    destination = safe_out / soname
+    if destination.parent != safe_out:
+        raise ValueError(f"invalid bundle destination for {soname!r}")
+    shutil.copyfile(safe_source, destination)
+    copied[soname] = str(safe_source)
 
 
 def _bundle_dependency(
@@ -131,10 +167,10 @@ def _bundle_dependency(
 ) -> None:
     if resolved is None:
         raise ValueError(f"unresolved shared library for {binary}: {soname}")
-    source = Path(resolved).resolve()
+    _validate_soname(soname)
+    source = _safe_path(Path(resolved), "resolved library")
     if _is_external(source):
         return
-    _validate_soname(soname)
     if not source.is_file():
         raise ValueError(f"resolved library is not a file: {source}")
     _copy_library(source, soname, out_dir, copied)
@@ -143,16 +179,22 @@ def _bundle_dependency(
 def bundle(binaries: list[Path], out_dir: Path) -> list[str]:
     if not binaries:
         raise ValueError("bundle requires at least one binary")
-    out_dir.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
-    os.chmod(out_dir, DIR_MODE)
+    # Resolve the output path before creating/copying into it; it may
+    # not exist yet, so validate its parent and keep components strict.
+    parent = _safe_path(out_dir.parent, "bundle output parent")
+    if out_dir.name in ("", ".", "..") or "/" in out_dir.name:
+        raise ValueError(f"invalid bundle output directory: {out_dir}")
+    safe_out = parent / out_dir.name
+    safe_out.mkdir(parents=False, exist_ok=True)
     copied: dict[str, str] = {}
     for binary in binaries:
-        if not binary.is_file():
-            raise ValueError(f"binary not found: {binary}")
-        for soname, resolved in ldd_dependencies(binary):
+        safe_binary = _safe_path(binary, "binary")
+        if not safe_binary.is_file():
+            raise ValueError(f"binary is not a file: {safe_binary}")
+        for soname, resolved in ldd_dependencies(safe_binary):
             if _is_packaged_soname(soname):
                 continue
-            _bundle_dependency(binary, soname, resolved, out_dir, copied)
+            _bundle_dependency(safe_binary, soname, resolved, safe_out, copied)
     return sorted(copied)
 
 
@@ -248,7 +290,8 @@ def _target_errors(
     return errors
 
 
-def check_tree(root: Path) -> list[str]:
+def check_tree(raw_root: Path) -> list[str]:
+    root = _safe_path(raw_root, "runner root")
     binary = root / "bin" / "gufo"
     runtime_dir = root / "lib" / "runtime"
     xrt_dir = root / "xrt"
