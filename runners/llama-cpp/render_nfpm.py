@@ -17,6 +17,16 @@ def fail(message: str) -> "SystemExit":
     return SystemExit(1)
 
 
+def _validate_packager_deps(deps: object, packager: str, configuration: str) -> None:
+    entries = deps.get(packager) if isinstance(deps, dict) else None
+    if not isinstance(entries, list) or not entries or not all(
+        isinstance(dep, str) and dep.strip() for dep in entries
+    ):
+        raise ValueError(f"{configuration}: invalid {packager} runtime dependencies")
+    if any(dep.strip() == ROCM_DEP for dep in entries):
+        raise ValueError(f"{configuration}: self-contained archive must not depend on {ROCM_DEP}")
+
+
 def _config(release: dict | None, configuration: str) -> dict:
     if release is None:
         release = json.loads(Path(__file__).with_name("release.json").read_text(encoding="utf-8"))
@@ -25,33 +35,28 @@ def _config(release: dict | None, configuration: str) -> dict:
         raise ValueError(f"unsupported configuration: {configuration!r}")
     deps = config.get("runtime_dependencies")
     for packager in ("deb", "rpm"):
-        entries = deps.get(packager) if isinstance(deps, dict) else None
-        if not isinstance(entries, list) or not entries or not all(
-            isinstance(dep, str) and dep.strip() for dep in entries
-        ):
-            raise ValueError(f"{configuration}: invalid {packager} runtime dependencies")
-        if any(dep.strip() == ROCM_DEP for dep in entries):
-            raise ValueError(f"{configuration}: self-contained archive must not depend on {ROCM_DEP}")
+        _validate_packager_deps(deps, packager, configuration)
     return config
 
 
-def render(template: str, *, version: str, bin_dir: str, share_dir: str,
-           configuration: str, release: dict | None = None) -> str:
+def _validate_inputs(version: str, bin_dir: str, share_dir: str) -> None:
     if not VERSION_RE.match(version) or ".." in version:
         raise ValueError(f"invalid runner version: {version!r}")
     for path in (bin_dir, share_dir):
         if not path or not path.startswith("/") or '"' in path or "\n" in path:
             raise ValueError(f"staging dir must be an absolute safe path: {path!r}")
-    config = _config(release, configuration)
-    if '"${RUNNER_VERSION:-0.1.0}"' not in template:
-        raise ValueError("template is missing the version placeholder")
-    text = template.replace('"${RUNNER_VERSION:-0.1.0}"', json.dumps(version))
-    text = text.replace("${RUNNER_VERSION}", version).replace("$RUNNER_VERSION", version)
+
+
+def _render_staging_paths(text: str, bin_dir: str, share_dir: str) -> str:
     for subdir, path in (("bin/", bin_dir), ("share/", share_dir)):
         placeholder = f"./build/llama-cpp/{subdir}"
         if placeholder not in text:
             raise ValueError(f"template is missing staging placeholder {placeholder}")
         text = text.replace(placeholder, json.dumps(path.rstrip("/") + "/"))
+    return text
+
+
+def _append_packager_overrides(text: str, config: dict) -> str:
     if not re.search(r"(?m)^depends:\s*", text) or "overrides:" in text:
         raise ValueError("template needs a top-level depends list and no existing overrides")
     deps = config["runtime_dependencies"]
@@ -59,7 +64,10 @@ def render(template: str, *, version: str, bin_dir: str, share_dir: str,
     for packager in ("deb", "rpm"):
         lines += [f"  {packager}:", "    depends:"]
         lines += [f"      - {dep}" for dep in deps[packager]]
-    text = text.rstrip("\n") + "\n" + "\n".join(lines) + "\n"
+    return text.rstrip("\n") + "\n" + "\n".join(lines) + "\n"
+
+
+def _validate_rendered(text: str, version: str) -> None:
     if re.search(r"\$\{?RUNNER_VERSION", text) or "./build/llama-cpp" in text:
         raise ValueError("template contains unrendered placeholders")
     version_field = re.search(r'(?m)^version\s*:\s*"?([^\s"]+)"?', text)
@@ -67,6 +75,23 @@ def render(template: str, *, version: str, bin_dir: str, share_dir: str,
         raise ValueError("Runner version missing from rendered nfpm config")
     if ROCM_DEP in text:
         raise ValueError(f"rendered config must not depend on {ROCM_DEP}")
+
+
+def _render_versioned_template(template: str, version: str) -> str:
+    if '"${RUNNER_VERSION:-0.1.0}"' not in template:
+        raise ValueError("template is missing the version placeholder")
+    text = template.replace('"${RUNNER_VERSION:-0.1.0}"', json.dumps(version))
+    return text.replace("${RUNNER_VERSION}", version).replace("$RUNNER_VERSION", version)
+
+
+def render(template: str, *, version: str, bin_dir: str, share_dir: str,
+           configuration: str, release: dict | None = None) -> str:
+    _validate_inputs(version, bin_dir, share_dir)
+    config = _config(release, configuration)
+    text = _render_versioned_template(template, version)
+    text = _render_staging_paths(text, bin_dir, share_dir)
+    text = _append_packager_overrides(text, config)
+    _validate_rendered(text, version)
     return text
 
 

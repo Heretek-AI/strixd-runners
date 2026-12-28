@@ -26,6 +26,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 SCHEMA = "strixd.llama-cpp.release.v1"
+RELEASE_JSON_NAME = "release.json"
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -129,18 +130,18 @@ def _open_regular_fd(path: Path, root: Path, label: str) -> int:
     _assert_contained(root, path, label)
     try:
         st = os.lstat(path)
-    except OSError as exc:
+    except OSError:
         raise VerifyError(f"{label} not found: {path.name}")
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         raise VerifyError(f"{label} must be a regular file: {path.name}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
-    except OSError as exc:
+    except OSError:
         raise VerifyError(f"cannot open {label}: {path.name}")
     try:
         fst = os.fstat(fd)
-    except OSError as exc:
+    except OSError:
         os.close(fd)
         raise VerifyError(f"cannot inspect {label}: {path.name}")
     if not stat.S_ISREG(fst.st_mode):
@@ -178,7 +179,10 @@ def _sha256_detail(path: Path, root: Path) -> tuple[str, int]:
 
 
 def load_release(path: Path, root: Path) -> dict:
-    _req(path.name == "release.json", "release metadata must be named release.json")
+    _req(
+        path.name == RELEASE_JSON_NAME,
+        f"release metadata must be named {RELEASE_JSON_NAME}",
+    )
     text = _read_regular_text(path, root, "release metadata")
     try:
         meta = json.loads(text)
@@ -662,22 +666,53 @@ def _write_tar_files(
         os.chmod(dest, modes[name])
 
 
+def _validate_archive_linkname(name: str, linkname: str) -> None:
+    if not linkname or linkname.startswith("/") or "\\" in linkname or "\x00" in linkname:
+        raise VerifyError(f"unsafe archive symlink: {name!r} -> {linkname!r}")
+    if any(part in ("", ".", "..") for part in linkname.split("/")):
+        raise VerifyError(f"unsafe archive symlink: {name!r} -> {linkname!r}")
+
+
+def _ensure_new_link_dest(dest: Path, name: str) -> None:
+    if dest.exists() or dest.is_symlink():
+        raise VerifyError(f"archive symlink already exists: {name!r}")
+
+
+def _verify_archive_link(root: Path, name: str) -> None:
+    _validate_member(name)
+    dest = root.joinpath(*name.rstrip("/").split("/"))
+    try:
+        resolved = dest.resolve(strict=True)
+    except OSError as exc:
+        raise VerifyError(f"broken archive symlink: {name!r}: {exc}")
+    if not resolved.is_relative_to(root) or not dest.resolve().is_relative_to(root):
+        raise VerifyError(f"unsafe archive symlink: {name!r}")
+
+
 def _write_tar_links(out: Path, links: dict[str, tarfile.TarInfo]) -> int:
     root = out.resolve(strict=True)
     for name in sorted(links):
-        dest = _contained_target(root, name)
-        if not dest.resolve().is_relative_to(root):
-            raise VerifyError(f"unsafe archive symlink: {name!r}")
+        linkname = links[name].linkname
+        _validate_archive_linkname(name, linkname)
+        _validate_member(name)
+        name_parts = name.rstrip("/").split("/")
+        current = root
+        for part in name_parts:
+            current = current / part
+            if current.is_symlink() or not current.resolve(strict=False).is_relative_to(root):
+                raise VerifyError(f"unsafe archive symlink path: {name!r}")
+        dest = root.joinpath(*name_parts)
+        resolved_dest = dest.resolve(strict=False)
+        if not resolved_dest.is_relative_to(root):
+            raise VerifyError(f"archive symlink escapes destination: {name!r}")
+        target = (dest.parent / linkname).resolve(strict=False)
+        if not target.is_relative_to(root):
+            raise VerifyError(f"archive symlink target escapes destination: {name!r}")
+        _ensure_new_link_dest(dest, name)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        os.symlink(links[name].linkname, dest)
+        os.symlink(linkname, resolved_dest)
     for name in sorted(links):
-        dest = _contained_target(root, name)
-        try:
-            resolved = dest.resolve(strict=True)
-        except OSError as exc:
-            raise VerifyError(f"broken archive symlink: {name!r}: {exc}")
-        if not resolved.is_relative_to(root) or not dest.resolve().is_relative_to(root):
-            raise VerifyError(f"unsafe archive symlink: {name!r} -> {links[name].linkname!r}")
+        _verify_archive_link(root, name)
     return len(links)
 
 
@@ -719,7 +754,7 @@ def _validated_output_path(raw: str | Path) -> tuple[Path, Path]:
     parent = path.parent
     try:
         pst = os.lstat(parent)
-    except OSError as exc:
+    except OSError:
         raise VerifyError(f"--out parent directory not found: {parent.name}")
     if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode):
         raise VerifyError("--out parent must be a real directory")
@@ -741,7 +776,7 @@ def _validated_tree_path(raw: str | Path) -> tuple[Path, Path]:
     tree = _clean_absolute(raw, "--check-tree")
     try:
         st = os.lstat(tree)
-    except OSError as exc:
+    except OSError:
         raise VerifyError(f"--check-tree directory not found: {tree.name}")
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise VerifyError("--check-tree must be a real directory")
@@ -755,18 +790,21 @@ def _resolve_release_path(
     raw: str | Path | None, extra_roots: list[Path]
 ) -> tuple[Path, Path]:
     if raw is None:
-        path = SCRIPT_DIR / "release.json"
+        path = SCRIPT_DIR / RELEASE_JSON_NAME
         _assert_contained(SCRIPT_DIR, path, "release metadata")
         return path, SCRIPT_DIR
     path = _clean_absolute(raw, "--release")
-    _req(path.name == "release.json", "--release must name release.json")
+    _req(
+        path.name == RELEASE_JSON_NAME,
+        f"--release must name {RELEASE_JSON_NAME}",
+    )
     for root in [SCRIPT_DIR, *extra_roots]:
         root_r = root.resolve(strict=True)
         if not path.is_relative_to(root_r):
             continue
         try:
             resolved = path.resolve(strict=True)
-        except OSError as exc:
+        except OSError:
             raise VerifyError(f"release metadata not found: {path.name}")
         _req(resolved == path, "--release must not resolve through symlinks")
         return path, root_r
@@ -841,7 +879,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--configuration", required=True, help="rocm-gfx1151 or vulkan")
     parser.add_argument("--release", default=None,
-                        help="pinned release metadata JSON named release.json (default: beside script)")
+                        help=f"pinned release metadata JSON named {RELEASE_JSON_NAME} (default: beside script)")
     parser.add_argument("--out", help="output directory for the unpacked flat tree")
     parser.add_argument("--check-tree", metavar="DIR",
                         help="validate a supplied flat tree instead of downloading")

@@ -22,12 +22,12 @@ COPY licenses/ /opt/strixd/runners/llama-cpp/share/licenses/llama-cpp/licenses/
 
 RUN set -eu; \
     case "$CONFIGURATION" in \
-      rocm-gfx1151) runtime_pkgs="libc6 libgcc-s1 libstdc++6" ;; \
-      vulkan) runtime_pkgs="libc6 libgcc-s1 libstdc++6 libgomp1 libssl3t64 libzstd1 zlib1g libvulkan1" ;; \
+      rocm-gfx1151) set -- libc6 libgcc-s1 libstdc++6 ;; \
+      vulkan) set -- libc6 libgcc-s1 libstdc++6 libgomp1 libssl3t64 libzstd1 zlib1g libvulkan1 ;; \
       *) echo "ERROR: unknown CONFIGURATION=$CONFIGURATION (expected rocm-gfx1151 or vulkan)" >&2; exit 1 ;; \
     esac; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl file passwd python3 $runtime_pkgs; \
+    apt-get install -y --no-install-recommends ca-certificates curl file passwd python3 "$@"; \
     rm -rf /var/lib/apt/lists/*
 
 RUN set -eu; \

@@ -2238,9 +2238,9 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
   `licenses/` are copied into the image. `build.sh` is 294 lines (down
   from 994) and keeps the OCI/`--skip-oci`/`--bin-dir` flow, `push_image`
   retries, version sanitization and `/opt/strixd/runners/llama-cpp/bin`
-  layout; `render_nfpm.py` (90 lines) replaces the ~370-line embedded
+  layout; `render_nfpm.py` (115 lines) replaces the ~370-line embedded
   renderer. `--configuration` accepts `rocm-gfx1151`/`vulkan` and
-  rejects unknown/`rocm-gfx1150`. New build code totals 1,390 lines at
+  rejects unknown/`rocm-gfx1150`. New build code totals 1,453 lines at
   the CI follow-up (verifier/renderer/smoke helpers expanded for path
   containment, mode validation and complexity); the old 1,118-line
   source-build scripts are gone.
