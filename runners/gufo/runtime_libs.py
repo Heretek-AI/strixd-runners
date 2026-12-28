@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # glibc/libstdc++/libgcc ABI supplied by every supported base system.
@@ -66,7 +67,7 @@ def _allowed_roots() -> tuple[Path, ...]:
         Path("/usr"),
         Path("/lib"),
         Path("/lib64"),
-        Path("/tmp"),
+        Path(tempfile.gettempdir()),
         Path("/var/tmp"),
         Path.cwd(),
     )
