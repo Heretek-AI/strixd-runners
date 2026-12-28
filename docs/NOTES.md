@@ -2179,3 +2179,139 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
     `const files`, empty list, tests-only, and curl failure all fail
     closed (mutant `candidates[0]` selects oldest -> test fails).
     Mutation proofs recorded in the P2 remediation report.
+
+## Packaging remediation 2026-12-28 — llama-cpp prebuilt archives (issue #245)
+
+- **Root cause:** `runners/llama-cpp/{Dockerfile,build.sh,nfpm.yaml}` was
+  1,118 lines of bespoke source build (106+994+18), cloned llama.cpp,
+  ran a ~65 min HIP compile for `rocm-gfx1151` (and a Vulkan source
+  compile) against the shared ROCm base, and carried resolver/commit/
+  renderer orchestration. Upstream `lemonade-sdk/llamacpp-rocm` now
+  publishes MIT-licensed hardware-qualified gfx1151 archives with a
+  bundled ROCm runtime and pinned qualification metadata.
+- **Pinned upstream evidence (GitHub API/files verified 2026-12-28):**
+  - `lemonade-sdk/llamacpp-rocm` release **`b1420`**
+    (`2026-12-27T14:44:07Z`, main `24834bb28d43da9f2803a1c8e1aa5e1a77157675`,
+    license **MIT**, `LICENSE` `Copyright (c) 2025 llamacpp-rocm`):
+    `llama-b1420-ubuntu-rocm-gfx1151-x64.zip` is 742,880,671 bytes with
+    `checksums.txt` SHA-256
+    `c1bc3f1b37c4c4e012f48d9137014f409ce63d1c8eb32eebe3cf27fcc7ed6f20`
+    and qualification JSON SHA-256
+    `a6eb5e7c2ee8bb4c895a2f0ac264d362fdf7de4c14294fb82dca29c74b1c264e`.
+    The downloaded archive matched `checksums.txt` and GitHub's API
+    digest `2e51994e69139411fa1eb9c2c807018eaf1af25f015d120832f1a1775d92e4fd`.
+    Zip listing: 419 entries = 412 files + 7 directories, flat at root
+    (`LICENSE`, `llama-server`, `llama-cli`, helper binaries, `.so`
+    libs, `rocblas/`, `hipblaslt/`, `.kpack/`); exact file list+sizes
+    matched the qualification `bundle.manifest` (2,717,911,894 bytes
+    unpacked, 2.6 GiB on disk). Qualification reports overall `pass`,
+    `qualified`/`published` true, hardware validation on `gfx1151`,
+    llama.cpp commit `3c13a6e30951f860e91391cc898ed1407daa3c73` (build
+    13731), ROCm `10.4.0a20261227`, and Tier 0/Tier 1 17/17 checks
+    passing (T0.1 contents, T0.4 self-contained no external ROCm libs,
+    T0.7 flag surface, T0.10 archive integrity, T1.6 archive ROCm load,
+    T1.7 gfx1151 detected). Extracted `llama-server --version`:
+    `version: 1.2.0-dev (build 13731, commit 3c13a6e30)`; `ldd` closure
+    resolved all non-base libraries from the archive directory.
+  - `ggml-org/llama.cpp` release **`b13731`** (`2026-12-27T12:22:19Z`,
+    MIT) publishes `llama-b13731-bin-ubuntu-vulkan-x64.tar.gz`
+    (29,531,576 bytes, GitHub release asset digest
+    `f0ee3292df6e2fcdf71dafc6469f0f7173689f60d0ded1b3454a0a70fa1510dd`),
+    same llama.cpp build/commit (13731 / `3c13a6e30`). Listing: 63
+    entries with topdir `llama-b13731/` (62 extracted files+symlinks);
+    it links base-OS `libgomp`, OpenSSL, zlib, zstd and `libvulkan.so.1`.
+    Keeping this prebuilt Vulkan archive removes the last source compile
+    while preserving the existing `llama-cpp-vulkan` runner entry and
+    signed `runners.json` (no manifest/bundle rewrite needed).
+- **Fix:** `runners/llama-cpp/release.json` pins both releases, checksum
+  and qualification digests, expected archive sizes/format/layout and
+  required paths/executables. `fetch_release.py` downloads over HTTPS
+  only (`--proto '=https' --proto-redir '=https'`), verifies pinned
+  checksums/qualification (ROCm) and archive SHA-256/size, rejects
+  missing/mismatched metadata, unsafe member names, symlinks outside the
+  archive, special files, qualification-manifest mismatches, missing
+  required files and non-executable binaries, extracts atomically
+  (zip flat / tar strip topdir), and checks the final tree. `Dockerfile`
+  is now 63 lines on `ubuntu:24.04` (no ROCm base layer, no compile)
+  and runs `fetch_release.py`, ELF/ldd/`--version` smoke, and attribution
+  checks; build context is the repo root so `THIRD_PARTY_NOTICES.md` and
+  `licenses/` are copied into the image. `build.sh` is 294 lines (down
+  from 994) and keeps the OCI/`--skip-oci`/`--bin-dir` flow, `push_image`
+  retries, version sanitization and `/opt/strixd/runners/llama-cpp/bin`
+  layout; `render_nfpm.py` (115 lines) replaces the ~370-line embedded
+  renderer. `--configuration` accepts `rocm-gfx1151`/`vulkan` and
+  rejects unknown/`rocm-gfx1150`. New build code totals 1,453 lines at
+  the CI follow-up (verifier/renderer/smoke helpers expanded for path
+  containment, mode validation and complexity); the old 1,118-line
+  source-build scripts are gone.
+- **Bundled ROCm tradeoff / package truth:** gfx1151 packages are
+  self-contained because the archive bundles ROCm (no
+  `strixd-rocm-nightly-gfx1151` dependency and no ROCm base image layer,
+  saving the duplicate ~12.5 GB base install). Measured with nfpm 2.49.2
+  (zstd) on the real extracted archive: `.deb` 603 MB / `.rpm` 637 MB
+  (each well under the 2 GiB release-asset cap; installed 2.6 GiB),
+  dependencies `libc6, libgcc-s1, libstdc++6` (deb) /
+  `glibc, libgcc, libstdc++` (rpm). Vulkan package: `.deb` 23 MB /
+  `.rpm` 25 MB, deps `libc6, libgcc-s1, libstdc++6, libgomp1,
+  libssl3t64 | libssl3, zlib1g, libzstd1, libvulkan1` (deb) /
+  `glibc, libgcc, libstdc++, libgomp, openssl-libs, zlib, libzstd,
+  vulkan-loader` (rpm); symlink chain preserved in the package.
+  Provenance/license copies: root `THIRD_PARTY_NOTICES.md`,
+  `licenses/llama.cpp-MIT.txt`,
+  `licenses/llamacpp-rocm-MIT.txt`, and
+  `runners/llama-cpp/PROVENANCE.md` (staged under
+  `/opt/strixd/runners/llama-cpp/share/licenses/llama-cpp/`; archive
+  `LICENSE` also lands in `bin/`). No self-update surface is shipped.
+- **Workflow coupling:** `.github/workflows/nightly-build.yml` skips
+  the ROCm nightly base-tag wait and strips `--rocm-version`/
+  `--upstream-ref` for `llama-cpp` (the pinned archive owns both; other
+  engines unchanged). The `changes` job derives llama-cpp matrix
+  `upstream_tag`/`upstream_sha` from `runners/llama-cpp/release.json`
+  and normal runs only include a llama-cpp target when its pinned tag
+  differs from the current nightly registry version (force_all/targets
+  still overrides); `publish` `collect` reads the pinned tag again for
+  llama-cpp ids so `runners.json` records `b1420`/`b13731` instead of a
+  live upstream tag. `scripts/stage-release-assets.sh` comment updated
+  from the historical ~2.2 GiB llama-cpp pair to the 2 GiB rule.
+- **Verified locally (2026-12-28):**
+  - `fetch_release.py` ran against the real downloaded b1420 archive +
+    checksums + qualification (fake-curl fixture serving real files)
+    and against the real b13731 Vulkan tar.gz: verified checksums,
+    qualification, archive SHA-256/size; extracted 412 files (7 dirs)
+    and 62 files+symlinks; `llama-server --version`/`ldd` clean.
+  - Real nfpm 2.49.2 packaging through `build.sh --skip-oci` for both
+    configurations produced packages with the metadata/deps/contents
+    above (`dpkg-deb -I/-c`, `rpm -qpR/-qlp` inspected).
+  - Full local OCI builds succeeded for both configurations (Docker
+    29.10.2, `ubuntu:24.04` base): the Dockerfile fetched/verified the
+    pinned archives inside the image, `smoke.sh` ran as the non-root
+    `strixd` user (ELF + ldd + `llama-server`/`llama-cli --version` +
+    attribution checks), `bin/` and `share/` were copied out, and nfpm
+    produced the `.deb`/`.rpm` above. The first image smoke caught a real
+    non-root packaging defect (fetch staging dir was `mkdtemp` 0700 and
+    replaced the output dir); fixed by copying the executable helper's
+    mode onto the staging dir before the atomic rename and covered by a
+    mode assertion in the tests.
+  - New `tests/test_llama_cpp_runner.py` (28 cases): pinned metadata,
+    provenance/license files, removal of source-build tokens, workflow
+    decoupling, CLI configuration/flag rejection, fake-curl good/bad
+    SHA, missing assets, tampered checksums/qualification, manifest
+    mismatch, unsafe zip/tar members, unsafe archive permissions,
+    non-executable binary, symlink chain extraction, release/out/build
+    path containment and symlink rejection, `--check-tree`, nfpm render
+    deps for both configs, fake-nfpm packaging + attribution staging and
+    missing-library rejection.
+  - CI follow-up hardening (2026-12-28): validated archive member modes
+    fail closed and are applied from archive metadata (no literal chmod
+    masks); all CLI paths resolve under explicit trusted roots with
+    absolute/no-dot/no-symlink checks and containment before open/replace;
+    zip/tar writes and symlink creation assert constrained targets;
+    qualification/checksum readers use O_NOFOLLOW regular-file helpers;
+    `_download` no longer exposes command/output/filesystem oracle detail;
+    shell tests use `[[ ... ]]`; Sonar complexity findings split into small
+    helpers, regex uses `\d`/` {2}`, redundant exception subclass removed,
+    and the Dockerfile ldd line is wrapped.
+  - Not run locally: hardware GPU inference with a model (the archive's
+    own qualification ran it on Strix Halo); a live GitHub nightly
+    dispatch / GHCR push. No self-update surface is present in the
+    archives or packages.

@@ -1,0 +1,134 @@
+{
+  "schema": "strixd.llama-cpp.release.v1",
+  "llama_cpp_commit": "3c13a6e30951f860e91391cc898ed1407daa3c73",
+  "llama_cpp_build": 13731,
+  "configurations": {
+    "rocm-gfx1151": {
+      "repository": "lemonade-sdk/llamacpp-rocm",
+      "tag": "b1420",
+      "published_at": "2026-12-27T14:44:07Z",
+      "repository_commit": "24834bb28d43da9f2803a1c8e1aa5e1a77157675",
+      "license": "MIT",
+      "archive": "llama-b1420-ubuntu-rocm-gfx1151-x64.zip",
+      "archive_sha256": "2e51994e69139411fa1eb9c2c807018eaf1af25f015d120832f1a1775d92e4fd",
+      "archive_bytes": 742880671,
+      "format": "zip",
+      "strip_components": 0,
+      "rocm_version": "10.4.0a20261227",
+      "llama_cpp_commit": "3c13a6e30951f860e91391cc898ed1407daa3c73",
+      "llama_cpp_build": 13731,
+      "checksums": {
+        "asset": "checksums.txt",
+        "sha256": "c1bc3f1b37c4c4e012f48d9137014f409ce63d1c8eb32eebe3cf27fcc7ed6f20"
+      },
+      "qualification": {
+        "asset": "qualification-llama-b1420-ubuntu-rocm-gfx1151-x64.json",
+        "sha256": "a6eb5e7c2ee8bb4c895a2f0ac264d362fdf7de4c14294fb82dca29c74b1c264e"
+      },
+      "required_files": [
+        "LICENSE",
+        ".kpack/blas_lib_gfx1151.kpack",
+        "ggml-rpc-server",
+        "hipblaslt/library/gfx1151/extop_gfx1151.co",
+        "libamd_comgr.so",
+        "libamdhip64.so",
+        "libggml-base.so",
+        "libggml-cpu.so",
+        "libggml-hip.so",
+        "libggml-rpc.so",
+        "libggml.so",
+        "libhipblas.so",
+        "libhipblaslt.so",
+        "libhsa-runtime64.so",
+        "libllama-common.so",
+        "libllama-server-impl.so",
+        "libllama.so",
+        "libmtmd.so",
+        "libomp.so",
+        "librocblas.so",
+        "librocroller.so",
+        "librocsolver.so",
+        "llama-bench",
+        "llama-cli",
+        "llama-server",
+        "rocblas/library/gfx1151/TensileLibrary_lazy_gfx1151.dat"
+      ],
+      "required_executables": [
+        "llama-server",
+        "llama-cli",
+        "llama-bench",
+        "ggml-rpc-server"
+      ],
+      "runtime_dependencies": {
+        "deb": [
+          "libc6",
+          "libgcc-s1",
+          "libstdc++6"
+        ],
+        "rpm": [
+          "glibc",
+          "libgcc",
+          "libstdc++"
+        ]
+      }
+    },
+    "vulkan": {
+      "repository": "ggml-org/llama.cpp",
+      "tag": "b13731",
+      "published_at": "2026-12-27T12:22:19Z",
+      "license": "MIT",
+      "archive": "llama-b13731-bin-ubuntu-vulkan-x64.tar.gz",
+      "archive_sha256": "f0ee3292df6e2fcdf71dafc6469f0f7173689f60d0ded1b3454a0a70fa1510dd",
+      "archive_bytes": 29531576,
+      "format": "tar.gz",
+      "strip_components": 1,
+      "topdir": "llama-b13731",
+      "rocm_version": null,
+      "llama_cpp_commit": "3c13a6e30951f860e91391cc898ed1407daa3c73",
+      "llama_cpp_build": 13731,
+      "required_files": [
+        "LICENSE",
+        "ggml-rpc-server",
+        "libggml-base.so",
+        "libggml-rpc.so",
+        "libggml-vulkan.so",
+        "libggml.so",
+        "libllama-common.so",
+        "libllama-server-impl.so",
+        "libllama.so",
+        "libmtmd.so",
+        "llama-bench",
+        "llama-cli",
+        "llama-server"
+      ],
+      "required_executables": [
+        "llama-server",
+        "llama-cli",
+        "llama-bench",
+        "ggml-rpc-server"
+      ],
+      "runtime_dependencies": {
+        "deb": [
+          "libc6",
+          "libgcc-s1",
+          "libstdc++6",
+          "libgomp1",
+          "libssl3t64 | libssl3",
+          "zlib1g",
+          "libzstd1",
+          "libvulkan1"
+        ],
+        "rpm": [
+          "glibc",
+          "libgcc",
+          "libstdc++",
+          "libgomp",
+          "openssl-libs",
+          "zlib",
+          "libzstd",
+          "vulkan-loader"
+        ]
+      }
+    }
+  }
+}

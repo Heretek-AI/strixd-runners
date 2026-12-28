@@ -11,6 +11,6 @@ Nightly ROCm (`TheRock gfx1151`) `.deb`, `.rpm`, and GHCR OCI **Runner** build f
 | `project-maya` | `mw00/project-maya` | `rocm-gfx1151` |
 | `gufo` | `gufo-org/gufo` | `rocm-gfx1151` |
 | `crucible-strix-halo` | `jaedync/crucible-strix-halo` | `rocm-gfx1151` |
-| `llama-cpp` | `ggml-org/llama.cpp` | `rocm-gfx1151`, `vulkan` |
+| `llama-cpp` | `lemonade-sdk/llamacpp-rocm` `b1420` (gfx1151) + `ggml-org/llama.cpp` `b13731` (vulkan), pinned in `runners/llama-cpp/release.json` | `rocm-gfx1151`, `vulkan` |
 
 See [GLOSSARY.md](./GLOSSARY.md) and [docs/IMPLEMENTATION_PROMPT.md](./docs/IMPLEMENTATION_PROMPT.md) for the milestone-by-milestone implementation guide.
