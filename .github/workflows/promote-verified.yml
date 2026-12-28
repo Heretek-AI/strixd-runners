@@ -64,9 +64,21 @@ jobs:
               echo "ERROR: invalid runner_id: $RUNNER_ID" >&2
               exit 1
               ;;
+            [A-Za-z0-9._-]*)
+              ;;
+            *)
+              echo "ERROR: invalid runner_id: $RUNNER_ID" >&2
+              exit 1
+              ;;
           esac
           case "$GATE_RUN_ID" in
             '' | *[!0-9]*)
+              echo "ERROR: gate_run_id must be numeric: $GATE_RUN_ID" >&2
+              exit 1
+              ;;
+            [0-9]*)
+              ;;
+            *)
               echo "ERROR: gate_run_id must be numeric: $GATE_RUN_ID" >&2
               exit 1
               ;;

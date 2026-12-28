@@ -276,6 +276,54 @@ class RunVerifiedGateTest(unittest.TestCase):
         self.assertIn("loopback", result.stderr)
         self.assertFalse((root / "gate-report.json").exists())
 
+    def test_path_traversal_inputs_refused_before_network(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        work = base / "work"
+        work.mkdir()
+        (work / "runners.json").write_text(json.dumps(_manifest()), encoding="utf-8")
+        hw = self.make_hardware_root(work)
+        (base / "outside.json").write_text(json.dumps(_manifest()), encoding="utf-8")
+        base_cmd = [
+            sys.executable,
+            str(SCRIPT),
+            "--runner-id",
+            RUNNER_ID,
+            "--route",
+            "llama-test",
+            "--api",
+            "http://127.0.0.1:1",
+            "--lane",
+            "lane-0",
+            "--hardware-root",
+            str(hw),
+        ]
+        for out_arg, manifest_arg, expected in (
+            ("../escape.json", "runners.json", "--out"),
+            ("gate-report.json", "../outside.json", "--runners-json"),
+            ("gate-report.json", str(base / "outside.json"), "--runners-json"),
+        ):
+            with self.subTest(out=out_arg, manifest=manifest_arg):
+                result = subprocess.run(
+                    [
+                        *base_cmd,
+                        "--out",
+                        out_arg,
+                        "--runners-json",
+                        manifest_arg,
+                    ],
+                    cwd=work,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(expected, result.stderr)
+                self.assertFalse((work / "gate-report.json").exists())
+                self.assertFalse((base / "escape.json").exists())
+
     def test_token_sent_only_to_loopback_and_not_emitted(self) -> None:
         result, report, requests, _ = self.run_gate(
             extra_args=["--token-env", "GATE_TEST_TOKEN"],

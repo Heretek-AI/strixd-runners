@@ -50,8 +50,7 @@ def has_populated_verified(manifest: dict) -> bool:
     return False
 
 
-def verify_catalog_bundle(manifest_path: Path, *, root: Path) -> None:
-    """Verify ``<manifest>.bundle`` against ``manifest_path`` or raise."""
+def _resolve_bundle_paths(manifest_path: Path, root: Path) -> tuple[Path, Path]:
     manifest_path = manifest_path.resolve()
     root = root.resolve()
     if not manifest_path.is_relative_to(root):
@@ -73,37 +72,43 @@ def verify_catalog_bundle(manifest_path: Path, *, root: Path) -> None:
         raise ProvenanceError(
             f"signed catalog bundle escapes the allowed root: {bundle.name}"
         )
+    return manifest_path, resolved_bundle
 
-    cosign = os.environ.get(COSIGN_BIN_ENV) or "cosign"
+
+def _build_cosign_command(
+    cosign: str, manifest_path: Path, bundle_path: Path
+) -> list[str]:
     verify_key = os.environ.get(VERIFY_KEY_ENV, "")
     if verify_key:
         key_path = Path(verify_key)
         if not key_path.is_file():
             raise ProvenanceError(f"catalog verification key not found: {verify_key}")
-        cmd = [
+        return [
             cosign,
             "verify-blob",
             "--key",
             str(key_path),
             "--bundle",
-            str(resolved_bundle),
+            str(bundle_path),
             "--insecure-ignore-tlog=true",
             str(manifest_path),
         ]
-    else:
-        cmd = [
-            cosign,
-            "verify-blob",
-            "--bundle",
-            str(resolved_bundle),
-            "--certificate-identity-regexp",
-            CATALOG_IDENTITY_REGEXP,
-            "--certificate-oidc-issuer",
-            CATALOG_OIDC_ISSUER,
-            str(manifest_path),
-        ]
+    return [
+        cosign,
+        "verify-blob",
+        "--bundle",
+        str(bundle_path),
+        "--certificate-identity-regexp",
+        CATALOG_IDENTITY_REGEXP,
+        "--certificate-oidc-issuer",
+        CATALOG_OIDC_ISSUER,
+        str(manifest_path),
+    ]
+
+
+def _run_cosign(cmd: list[str], cosign: str) -> subprocess.CompletedProcess:
     try:
-        result = subprocess.run(
+        return subprocess.run(
             cmd,
             capture_output=True,
             text=True,
@@ -116,11 +121,23 @@ def verify_catalog_bundle(manifest_path: Path, *, root: Path) -> None:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProvenanceError(f"cosign verification failed to run: {exc}")
+
+
+def _cosign_failure_detail(result: subprocess.CompletedProcess) -> str:
+    detail = (result.stderr or result.stdout or "").strip().replace("\n", " ")
+    if len(detail) > 500:
+        detail = detail[:500] + "..."
+    return detail or f"cosign exited {result.returncode}"
+
+
+def verify_catalog_bundle(manifest_path: Path, *, root: Path) -> None:
+    """Verify ``<manifest>.bundle`` against ``manifest_path`` or raise."""
+    manifest_path, resolved_bundle = _resolve_bundle_paths(manifest_path, root)
+    cosign = os.environ.get(COSIGN_BIN_ENV) or "cosign"
+    cmd = _build_cosign_command(cosign, manifest_path, resolved_bundle)
+    result = _run_cosign(cmd, cosign)
     if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip().replace("\n", " ")
-        if len(detail) > 500:
-            detail = detail[:500] + "..."
         raise ProvenanceError(
             "signed catalog bundle signature verification failed for populated "
-            f"verified channel: {detail or f'cosign exited {result.returncode}'}"
+            f"verified channel: {_cosign_failure_detail(result)}"
         )

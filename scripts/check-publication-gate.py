@@ -225,6 +225,43 @@ def _targets(manifest: dict) -> list[tuple[str, dict]]:
     return targets
 
 
+def _sequence_errors(manifest: dict) -> list[str]:
+    runners = manifest.get("runners")
+    if not isinstance(runners, list) or not runners:
+        return ["runners must be a non-empty array"]
+    return []
+
+
+def _target_errors(targets: list[tuple[str, dict]]) -> list[str]:
+    errors: list[str] = []
+    for name, entry in targets:
+        where = f"runner {name!r}" if name != "rocm_base" else "rocm_base"
+        errors.extend(_check_supports(entry, where))
+        errors.extend(_malformed(where, entry))
+        errors.extend(_floor_errors(where, entry))
+        errors.extend(_verified_equality(where, entry))
+    return errors
+
+
+def _provenance_errors(
+    manifest: dict, manifest_path: Path | None, root: Path | None
+) -> list[str]:
+    if not has_populated_verified(manifest):
+        return []
+    if manifest_path is None:
+        return [
+            "verified channel is populated but manifest path is unavailable "
+            "for signed catalog provenance verification"
+        ]
+    try:
+        verify_catalog_bundle(
+            manifest_path, root=(root if root is not None else Path.cwd())
+        )
+    except ProvenanceError as exc:
+        return [str(exc)]
+    return []
+
+
 def check(
     manifest: dict,
     *,
@@ -236,29 +273,10 @@ def check(
     if manifest.get("schema") != EXPECTED_SCHEMA:
         errors.append(f"schema must be {EXPECTED_SCHEMA!r}")
     targets = _targets(manifest)
-    runners = manifest.get("runners")
-    if not isinstance(runners, list) or not runners:
-        errors.append("runners must be a non-empty array")
-    for name, entry in targets:
-        where = f"runner {name!r}" if name != "rocm_base" else "rocm_base"
-        errors.extend(_check_supports(entry, where))
-        errors.extend(_malformed(where, entry))
-        errors.extend(_floor_errors(where, entry))
-        errors.extend(_verified_equality(where, entry))
+    errors.extend(_sequence_errors(manifest))
+    errors.extend(_target_errors(targets))
     errors.extend(_completeness(targets, require_populated))
-    if has_populated_verified(manifest):
-        if manifest_path is None:
-            errors.append(
-                "verified channel is populated but manifest path is unavailable "
-                "for signed catalog provenance verification"
-            )
-        else:
-            try:
-                verify_catalog_bundle(
-                    manifest_path, root=(root if root is not None else Path.cwd())
-                )
-            except ProvenanceError as exc:
-                errors.append(str(exc))
+    errors.extend(_provenance_errors(manifest, manifest_path, root))
     return errors
 
 

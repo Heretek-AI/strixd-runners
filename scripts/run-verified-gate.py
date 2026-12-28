@@ -72,27 +72,22 @@ def validate_api_url(raw: str) -> str:
     return urllib.parse.urlunsplit((parsed.scheme, netloc, "", "", "")).rstrip("/")
 
 
-def find_nightly(manifest: dict, target_id: str) -> dict:
+def _find_target(manifest: dict, target_id: str) -> dict:
     if target_id in ROCM_BASE_IDS:
         target = manifest.get("rocm_base")
         if not isinstance(target, dict):
             raise GateError("runners.json has no .rocm_base object")
-    else:
-        runners = manifest.get("runners")
-        if not isinstance(runners, list):
-            raise GateError("runners.json .runners is not an array")
-        target = next(
-            (
-                entry
-                for entry in runners
-                if isinstance(entry, dict) and entry.get("id") == target_id
-            ),
-            None,
-        )
-        if target is None:
-            raise GateError(f"unknown runner id: {target_id}")
-    channels = target.get("channels")
-    nightly = channels.get("nightly") if isinstance(channels, dict) else None
+        return target
+    runners = manifest.get("runners")
+    if not isinstance(runners, list):
+        raise GateError("runners.json .runners is not an array")
+    for entry in runners:
+        if isinstance(entry, dict) and entry.get("id") == target_id:
+            return entry
+    raise GateError(f"unknown runner id: {target_id}")
+
+
+def _validate_nightly(nightly: object, target_id: str) -> dict:
     if not isinstance(nightly, dict) or not nightly:
         raise GateError(f"target {target_id} has no populated nightly entry")
     version = nightly.get("version")
@@ -102,6 +97,77 @@ def find_nightly(manifest: dict, target_id: str) -> dict:
     if not isinstance(sha256, str) or not SHA256_RE.match(sha256):
         raise GateError(f"nightly sha256 invalid for {target_id}")
     return nightly
+
+
+def find_nightly(manifest: dict, target_id: str) -> dict:
+    target = _find_target(manifest, target_id)
+    channels = target.get("channels")
+    nightly = channels.get("nightly") if isinstance(channels, dict) else None
+    return _validate_nightly(nightly, target_id)
+
+
+def _trusted_roots(root: Path) -> tuple[Path, ...]:
+    roots = [root]
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    if runner_temp:
+        roots.append(Path(runner_temp).expanduser().resolve())
+    return tuple(dict.fromkeys(roots))
+
+
+def _resolve_trusted_path(raw: str, root: Path, label: str) -> Path:
+    if not raw or "\x00" in raw:
+        raise GateError(f"invalid {label} path")
+    candidate = Path(raw)
+    if ".." in candidate.parts:
+        raise GateError(f"{label} must not contain '..'")
+    raw_path = candidate if candidate.is_absolute() else root / candidate
+    if raw_path.is_symlink():
+        raise GateError(f"{label} must not be a symlink: {raw}")
+    resolved = raw_path.resolve()
+    if resolved.name in ("", ".", ".."):
+        raise GateError(f"invalid {label} path: {raw}")
+    if not any(resolved.is_relative_to(allowed) for allowed in _trusted_roots(root)):
+        raise GateError(f"{label} must stay inside a trusted directory: {raw}")
+    return resolved
+
+
+def _resolve_manifest_path(raw: str, root: Path) -> Path:
+    resolved = _resolve_trusted_path(raw, root, "--runners-json")
+    if not resolved.is_file():
+        raise GateError(f"runners.json must be a regular file: {raw}")
+    return resolved
+
+
+def _resolve_out_path(raw: str, root: Path) -> Path:
+    resolved = _resolve_trusted_path(raw, root, "--out")
+    if resolved.exists() and not resolved.is_file():
+        raise GateError(f"--out must name a regular file: {raw}")
+    return resolved
+
+
+def _resolve_hardware_root(raw: str, root: Path) -> Path:
+    if not raw or "\x00" in raw:
+        raise GateError("invalid --hardware-root path")
+    candidate = Path(raw)
+    if ".." in candidate.parts:
+        raise GateError("--hardware-root must not contain '..'")
+    raw_path = candidate if candidate.is_absolute() else root / candidate
+    if raw_path.is_symlink():
+        raise GateError(f"--hardware-root must not be a symlink: {raw}")
+    resolved = raw_path.resolve()
+    if resolved.exists() and not resolved.is_dir():
+        raise GateError(f"--hardware-root must be a directory: {raw}")
+    return resolved
+
+
+def _load_manifest(path: Path) -> dict:
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise GateError(f"cannot read runners.json {path}: {exc}")
+    if not isinstance(manifest, dict):
+        raise GateError("runners.json top level must be a JSON object")
+    return manifest
 
 
 def _parse_properties(path: Path) -> dict[str, int]:
@@ -235,67 +301,59 @@ def _write_report(path: Path, report: dict) -> None:
         os.fsync(handle.fileno())
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Run the verified hardware gate and emit a strixd.verified-gate.v1 report."
-    )
-    parser.add_argument("--runner-id", required=True)
-    parser.add_argument("--route", required=True)
-    parser.add_argument("--runners-json", default="runners.json")
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--api", default="http://127.0.0.1:8080")
-    parser.add_argument("--lane", default="stx-halo")
-    parser.add_argument("--device", default="")
-    parser.add_argument("--token-env", default="")
-    parser.add_argument("--max-tokens", type=int, default=CORRECTNESS_BUDGET)
-    parser.add_argument("--timeout-secs", type=float, default=120.0)
-    parser.add_argument("--hardware-root", default="/")
-    args = parser.parse_args(argv)
+def _validate_gate_args(args: argparse.Namespace) -> tuple[str, str]:
+    if not RUNNER_ID_RE.match(args.runner_id):
+        raise GateError(f"invalid runner id: {args.runner_id!r}")
+    if not args.route or any(ch.isspace() for ch in args.route):
+        raise GateError(f"invalid route alias: {args.route!r}")
+    if not args.lane.strip():
+        raise GateError("--lane must be non-empty")
+    if not 1 <= args.max_tokens <= 4096:
+        raise GateError("--max-tokens must be between 1 and 4096")
+    if not (0 < args.timeout_secs <= 3600):
+        raise GateError("--timeout-secs must be between 0 and 3600")
+    api = validate_api_url(args.api)
+    token = os.environ.get(args.token_env, "") if args.token_env else ""
+    return api, token
 
-    try:
-        if not RUNNER_ID_RE.match(args.runner_id):
-            raise GateError(f"invalid runner id: {args.runner_id!r}")
-        if not args.route or any(ch.isspace() for ch in args.route):
-            raise GateError(f"invalid route alias: {args.route!r}")
-        if not args.lane.strip():
-            raise GateError("--lane must be non-empty")
-        if args.max_tokens <= 0 or not 1 <= args.max_tokens <= 4096:
-            raise GateError("--max-tokens must be between 1 and 4096")
-        if not (0 < args.timeout_secs <= 3600):
-            raise GateError("--timeout-secs must be between 0 and 3600")
-        api = validate_api_url(args.api)
-        token = os.environ.get(args.token_env, "") if args.token_env else ""
-        runners_path = Path(args.runners_json)
-        try:
-            manifest = json.loads(runners_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise GateError(f"cannot read runners.json {runners_path}: {exc}")
-        if not isinstance(manifest, dict):
-            raise GateError("runners.json top level must be a JSON object")
-        nightly = find_nightly(manifest, args.runner_id)
-        hardware = detect_amd_gpu(Path(args.hardware_root))
-        if args.device and args.device != hardware["device"]:
-            raise GateError(
-                f"requested device {args.device!r} does not match KFD hardware "
-                f"{hardware['device']!r}"
-            )
-        probe = _chat_completion(
-            api,
-            token,
-            args.route,
-            CORRECTNESS_PROMPT,
-            args.max_tokens,
-            args.timeout_secs,
+
+def _prepare_gate(
+    args: argparse.Namespace,
+) -> tuple[dict, dict, dict, Path]:
+    root = Path.cwd().resolve()
+    api, token = _validate_gate_args(args)
+    out_path = _resolve_out_path(args.out, root)
+    runners_path = _resolve_manifest_path(args.runners_json, root)
+    manifest = _load_manifest(runners_path)
+    nightly = find_nightly(manifest, args.runner_id)
+    hardware = detect_amd_gpu(_resolve_hardware_root(args.hardware_root, root))
+    if args.device and args.device != hardware["device"]:
+        raise GateError(
+            f"requested device {args.device!r} does not match KFD hardware "
+            f"{hardware['device']!r}"
         )
-    except GateError as exc:
-        raise _fail(str(exc))
+    probe = _chat_completion(
+        api,
+        token,
+        args.route,
+        CORRECTNESS_PROMPT,
+        args.max_tokens,
+        args.timeout_secs,
+    )
+    return nightly, hardware, probe, out_path
 
-    passed = bool(probe["passed"])
-    result = "pass" if passed else "fail"
+
+def _build_report(
+    args: argparse.Namespace,
+    nightly: dict,
+    hardware: dict,
+    probe: dict,
+    passed: bool,
+) -> dict:
     report = {
         "schema": EXPECTED_SCHEMA,
         "runner_id": args.runner_id,
-        "result": result,
+        "result": "pass" if passed else "fail",
         "sha256": nightly["sha256"],
         "version": nightly["version"],
         "evaluated_at": datetime.datetime.now(datetime.timezone.utc)
@@ -326,8 +384,35 @@ def main(argv: list[str] | None = None) -> int:
     }
     if isinstance(nightly.get("url"), str) and nightly["url"]:
         report["url"] = nightly["url"]
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Run the verified hardware gate and emit a strixd.verified-gate.v1 report."
+    )
+    parser.add_argument("--runner-id", required=True)
+    parser.add_argument("--route", required=True)
+    parser.add_argument("--runners-json", default="runners.json")
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--api", default="http://127.0.0.1:8080")
+    parser.add_argument("--lane", default="stx-halo")
+    parser.add_argument("--device", default="")
+    parser.add_argument("--token-env", default="")
+    parser.add_argument("--max-tokens", type=int, default=CORRECTNESS_BUDGET)
+    parser.add_argument("--timeout-secs", type=float, default=120.0)
+    parser.add_argument("--hardware-root", default="/")
+    args = parser.parse_args(argv)
+
     try:
-        _write_report(Path(args.out), report)
+        nightly, hardware, probe, out_path = _prepare_gate(args)
+    except GateError as exc:
+        raise _fail(str(exc))
+
+    passed = bool(probe["passed"])
+    report = _build_report(args, nightly, hardware, probe, passed)
+    try:
+        _write_report(out_path, report)
     except GateError as exc:
         raise _fail(str(exc))
     if not passed:
@@ -337,7 +422,6 @@ def main(argv: list[str] | None = None) -> int:
         f"(route {args.route}, {probe['elapsed_ms']} ms)"
     )
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

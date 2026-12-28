@@ -110,6 +110,12 @@ jobs:
               echo "ERROR: invalid runner_id" >&2
               exit 1
               ;;
+            [A-Za-z0-9._-]*)
+              ;;
+            *)
+              echo "ERROR: invalid runner_id" >&2
+              exit 1
+              ;;
           esac
           out_dir="$RUNNER_TEMP/verified-gate"
           rm -rf "$out_dir"
