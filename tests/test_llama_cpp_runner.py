@@ -729,9 +729,12 @@ class FetchReleaseBehaviorTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((out / "llama-server").is_file())
             self.assertTrue((out / "libggml-vulkan.so").is_file())
-            self.assertTrue((out / "libggml-base.so").is_symlink())
-            self.assertEqual(os.readlink(out / "libggml-base.so"), "libggml-base.so.1")
-            self.assertTrue((out / "libggml-base.so").resolve().is_file())
+            self.assertTrue((out / "libggml-base.so").is_file())
+            self.assertFalse((out / "libggml-base.so").is_symlink())
+            self.assertEqual(
+                (out / "libggml-base.so").read_bytes(),
+                (out / "libggml-base.so.real").read_bytes(),
+            )
             self.assertIn(
                 "URL=https://github.com/ggml-org/llama.cpp/releases/download/b13731/llama-test-bin-ubuntu-vulkan-x64.tar.gz",
                 log,

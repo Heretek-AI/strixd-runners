@@ -673,71 +673,70 @@ def _validate_archive_linkname(name: str, linkname: str) -> None:
         raise VerifyError(f"unsafe archive symlink: {name!r} -> {linkname!r}")
 
 
-def _ensure_new_link_dest(dest: Path, name: str) -> None:
-    if dest.exists() or dest.is_symlink():
-        raise VerifyError(f"archive symlink already exists: {name!r}")
+def _resolve_tar_link_target(
+    name: str,
+    links: dict[str, tarfile.TarInfo],
+    files: dict[str, tarfile.TarInfo],
+) -> str:
+    """Resolve an archive symlink chain to a regular archive file member."""
+    current = name
+    seen: set[str] = set()
+    while current in links:
+        if current in seen or len(seen) >= 32:
+            raise VerifyError(f"cycle in archive symlink chain: {name!r}")
+        seen.add(current)
+        linkname = links[current].linkname
+        _validate_archive_linkname(current, linkname)
+        joined = os.path.normpath(str(PurePosixPath(current).parent / linkname))
+        if joined.startswith("../") or joined in ("..", "."):
+            raise VerifyError(f"unsafe archive symlink: {current!r} -> {linkname!r}")
+        current = joined
+    if current not in files:
+        raise VerifyError(f"broken archive symlink: {name!r}")
+    return current
 
 
-def _verify_archive_link(root: Path, name: str) -> None:
-    _validate_member(name)
-    dest = root.joinpath(*name.rstrip("/").split("/"))
-    try:
-        resolved = dest.resolve(strict=True)
-    except OSError as exc:
-        raise VerifyError(f"broken archive symlink: {name!r}: {exc}")
-    if not resolved.is_relative_to(root) or not dest.resolve().is_relative_to(root):
-        raise VerifyError(f"unsafe archive symlink: {name!r}")
+def _write_archive_member(
+    tf: tarfile.TarFile,
+    member: tarfile.TarInfo,
+    dest: Path,
+    mode: int,
+) -> None:
+    source = tf.extractfile(member)
+    if source is None:
+        raise VerifyError(f"cannot read archive member: {member.name}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with source, dest.open("xb") as target:
+        shutil.copyfileobj(source, target)
+    os.chmod(dest, mode)
 
 
-def _write_tar_links(out: Path, links: dict[str, tarfile.TarInfo]) -> int:
+def _write_tar_links(
+    tf: tarfile.TarFile,
+    files: dict[str, tarfile.TarInfo],
+    links: dict[str, tarfile.TarInfo],
+    modes: dict[str, int],
+    out: Path,
+) -> int:
+    """Materialize archive symlinks as safe copies of their target file.
+
+    Avoids creating filesystem symlinks from archive-controlled targets;
+    chains are resolved inside the verified archive member set only.
+    """
     root = out.resolve(strict=True)
     for name in sorted(links):
-        linkname = links[name].linkname
-        _validate_archive_linkname(name, linkname)
-        _validate_member(name)
-        name_parts = name.rstrip("/").split("/")
-        current = root
-        for part in name_parts:
-            current = current / part
-            if current.is_symlink() or not current.resolve(strict=False).is_relative_to(root):
-                raise VerifyError(f"unsafe archive symlink path: {name!r}")
-        dest = root.joinpath(*name_parts)
-        resolved_dest = dest.resolve(strict=False)
-        if not resolved_dest.is_relative_to(root):
+        target_name = _resolve_tar_link_target(name, links, files)
+        dest = _contained_target(root, name)
+        if not dest.resolve(strict=False).is_relative_to(root):
             raise VerifyError(f"archive symlink escapes destination: {name!r}")
-        target = (dest.parent / linkname).resolve(strict=False)
-        if not target.is_relative_to(root):
-            raise VerifyError(f"archive symlink target escapes destination: {name!r}")
-        _ensure_new_link_dest(dest, name)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        # Re-check both operands at the write sink with abspath/commonpath
-        # containment so archive entry names can never escape `out`.
-        root_abs = os.path.abspath(str(root))
-        dest_abs = os.path.abspath(str(resolved_dest))
-        if os.path.commonpath((root_abs, dest_abs)) != root_abs or dest_abs == root_abs:
-            raise VerifyError(f"archive symlink destination escapes root: {name!r}")
-        link_parts = linkname.split("/")
-        if (
-            linkname.startswith("/")
-            or "\\" in linkname
-            or "\x00" in linkname
-            or any(part in ("", ".", "..") for part in link_parts)
-        ):
-            raise VerifyError(f"unsafe archive symlink target: {name!r}")
-        target_abs = os.path.abspath(str(dest.parent / linkname))
-        if os.path.commonpath((root_abs, target_abs)) != root_abs:
-            raise VerifyError(f"archive symlink target escapes root: {name!r}")
-        os.symlink(linkname, dest_abs)
-    for name in sorted(links):
-        _verify_archive_link(root, name)
+        _write_archive_member(tf, files[target_name], dest, modes[target_name])
     return len(links)
-
 
 def _extract_tar(cfg: dict, archive: Path, out: Path) -> int:
     with tarfile.open(archive, mode="r:gz") as tf:
         files, dirs, links, modes = _scan_tar(tf, cfg)
         _write_tar_files(tf, files, dirs, modes, out)
-        return len(files) + _write_tar_links(out, links)
+        return len(files) + _write_tar_links(tf, files, links, modes, out)
 
 
 def _check_tree_file(root: Path, name: str) -> Path:
