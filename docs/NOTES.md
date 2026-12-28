@@ -1236,11 +1236,15 @@ HEAD), mirroring R3/R4's `UPSTREAM_COMMIT` cache-input pattern.
   default via `--max-age-hours`, ≤5m future skew; `--now`
   overrides the clock for tests). A pass without correctness
   evidence never promotes. Validation lives in
-  `scripts/validate-gate-report.py` (stdlib only, no network);
-  `promote-verified.yml` is dispatch-only (no `workflow_run`
-  trigger) with inputs `runner_id` + `gate_report_url` (https,
-  downloaded with `--proto '=https' --proto-redir '=https'
-  --max-time 60 --retry 2`).
+  `scripts/validate-gate-report.py` requires a detached cosign
+  bundle (default `<report>.bundle`; `--bundle`) verified with
+  `cosign verify-blob` against the pinned
+  `verified-gate.yml@refs/heads/main` identity and GitHub Actions
+  issuer before any field is trusted (#244; see the #244 section
+  below). `promote-verified.yml` is dispatch-only (no `workflow_run`
+  trigger) with inputs `runner_id` + `gate_run_id`; it accepts only
+  a successful main-branch `verified-gate.yml` run's signed artifact
+  downloaded via the GitHub API — never an arbitrary URL.
 - `scripts/update-runners-json.py` (stdlib only, no network):
   `--id` accepts a runner id or `rocm_base`
   (`rocm-nightly-gfx1151` alias); `--channel verified` without
@@ -2080,3 +2084,98 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
   tree. Full OCI build/compile and a live model launch were not run
   locally. No strixd adapter change is required: native/container
   launches keep resolving `maya.sh` from the runner bin dir/PATH.
+
+
+## #244 (2026-12-28) — verified promotion trust boundary (signed gate reports + direct-edit refusal)
+
+- **Gate report authenticity:** `scripts/validate-gate-report.py`
+  now refuses unsigned reports. It resolves `--bundle` (or
+  `GATE_REPORT_BUNDLE`, default `<report>.bundle`), requires the
+  bundle file inside the allowed roots, and runs argv-only
+  `cosign verify-blob --bundle <bundle> --certificate-identity-regexp
+  '^https://github[.]com/Heretek-AI/strixd-runners/[.]github/workflows/verified-gate[.]yml@refs/heads/main$'
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  <report>` before parsing content fields. `--verify-key` /
+  `GATE_REPORT_VERIFY_KEY` is an explicit local/offline seam (used by
+  tests with local cosign keys; the promotion workflow never passes
+  it), and `COSIGN_BIN` injects a fake/real cosign for tests. Missing
+  bundle, missing cosign, wrong identity, and failed signature all
+  exit 1. Freshness/evidence checks (`outcome`, correctness, digest,
+  lane/device, workload, evaluated_at) remain unchanged after
+  signature verification.
+- **Trusted hardware gate workflow:** new
+  `.github/workflows/verified-gate.yml` (workflow_dispatch on main
+  only, `runs-on: [self-hosted, stx-halo, rocm, gfx1151]`, job
+  permissions `contents: read` + `id-token: write`) runs
+  `scripts/run-verified-gate.py`. That script requires `/dev/kfd` +
+  a KFD topology node with nonzero `gfx_target_version`, derives the
+  device (`110501` -> `gfx1151`), restricts `--api` to loopback
+  (no credential leakage off-host), runs a real chat completion +
+  correctness probe against the requested route, and emits a
+  canonical `strixd.verified-gate.v1` document bound to the current
+  nightly `version`/`url`/`sha256`. The workflow signs the report
+  keyless (pinned `verified-gate.yml@refs/heads/main` identity,
+  self-verified with `cosign verify-blob`) and uploads artifact
+  `verified-gate-<runner_id>` containing exactly
+  `gate-report.json` + `gate-report.json.bundle`.
+- **Promotion workflow hardened:** `promote-verified.yml` no longer
+  accepts `gate_report_url` and never curls evidence. Inputs are
+  `runner_id` + numeric `gate_run_id`; it queries the workflow run
+  via `gh api repos/<repo>/actions/runs/<id>`, requires `path ==
+  .github/workflows/verified-gate.yml`, `event == workflow_dispatch`,
+  `head_branch == main`, `status == completed`, `conclusion ==
+  success`, and matching repository; downloads only artifact
+  `verified-gate-<runner_id>` via `gh run download`; rejects extra
+  files/symlinks; installs pinned cosign 3.1.7 before validation;
+  passes `--report`/`--bundle` to the validator; updates
+  `nightly -> verified`; signs `runners.json` with the promote
+  identity; lands via App token. Job `GITHUB_TOKEN` is read-only
+  (`actions: read`, `contents: read`, `id-token: write`) — registry
+  writes use the scoped GitHub App token.
+- **Direct verified edits refused:** new stdlib helper
+  `scripts/verified_provenance.py` is imported by both
+  `check-publication-gate.py` and `check-runners-consistency.py`.
+  When any target has non-null `channels.verified`, the manifest path
+  must have a sibling `<manifest>.bundle` regular file (no symlink)
+  inside the check root and `cosign verify-blob` must verify it
+  against the pinned catalog identity allowlist
+  (`nightly-build|promote-verified @ refs/heads/main`) + GitHub
+  Actions issuer. Missing/invalid bundle or missing cosign fails
+  closed; tests can inject `COSIGN_BIN` or
+  `STRIXD_CATALOG_VERIFY_KEY` (local key only). `ci.yml` installs
+  cosign before the consistency/publication gates. The scratch-copy
+  probe (`update-runners-json.py --channel verified` then gates)
+  now fails publication gate (missing/invalid signed bundle) and
+  consistency (verified provenance/path refusal), while a genuinely
+  signed catalog passes.
+- **Tests:** `test_validate_gate_report.py` adds unsigned-bundle,
+  failed-signature, missing-cosign, pinned-identity argv, real
+  local-key sign/verify/tamper; `test_check_publication_gate.py` and
+  `test_check_runners_consistency.py` add direct-verified
+  missing-bundle/invalid-signature/valid-signed + local-key
+  roundtrip; `test_run_verified_gate.py` exercises the gate script
+  against a loopback HTTP stub + fake KFD sysfs (pass, HTTP fail,
+  missing hardware, device mismatch, non-loopback SSRF refusal,
+  token confinement); `test_gate_promotion_wiring.py` pins workflow
+  wiring/permissions/identity/CI ordering. All 8 `verified` channels
+  remain `null` (no live hardware gate dispatch was fabricated;
+  fail-closed until a real signed `verified-gate.yml` run).
+- **#278 behavioral test coverage:**
+  - N6: `test_install_script.py` now runs `scripts/install.sh` with
+    stubbed PATH (`id`, `uname`, `curl`, `gpg`, `install`, `apt-get`,
+    `strixd`) and temp fake `/etc/os-release` via
+    `STRIXD_OS_RELEASE_FILE` test seam; wrong gpg fingerprint must
+    fail before keyring/apt mutation (mutant `true || die` exits 0
+    -> test fails), expected fingerprint completes end-to-end.
+  - N7: `test_update_runners_json.py` injects `sitecustomize.py`
+    failures into `os.replace` and `os.fsync` via `PYTHONPATH`; both
+    must exit nonzero, preserve the original `runners.json` byte
+    exactly, and leave no `.runners-json.*` temp leftovers (mutant
+    `path.write_text` succeeds/rewrites -> tests fail).
+  - N8: new `tests/test_resolve_rocm_nightly.py` runs the resolver
+    with stubbed `curl` serving a fixture index with old/new
+    matching tarballs, `-tests-` and wrong-arch decoys; asserts
+    newest version/filename/url/mtime selected, and missing
+    `const files`, empty list, tests-only, and curl failure all fail
+    closed (mutant `candidates[0]` selects oldest -> test fails).
+    Mutation proofs recorded in the P2 remediation report.

@@ -39,6 +39,9 @@ default.
 - Identity allowlist (per-workflow, exact Fulcio URI SANs):
   - `https://github.com/Heretek-AI/strixd-runners/.github/workflows/nightly-build.yml@refs/heads/main`
   - `https://github.com/Heretek-AI/strixd-runners/.github/workflows/promote-verified.yml@refs/heads/main`
+  - `https://github.com/Heretek-AI/strixd-runners/.github/workflows/verified-gate.yml@refs/heads/main`
+    (signs `strixd.verified-gate.v1` gate reports from the hardware gate;
+    never `runners.json`)
   Self-verify pins each workflow's own identity exactly
   (`--identity-regexp` anchored to that one SAN); the harness
   default and the watchdog use the two-subject regexp.
@@ -68,6 +71,22 @@ default.
    promotion update, before the bot commit. Promotion equality
    must then hold across report == nightly == signed manifest
    sha256 (the signature binds the exact bytes promoted).
+3. Verified gate workflow (#244): `.github/workflows/verified-gate.yml`
+   runs on the self-hosted Strix Halo hardware runner, executes
+   `scripts/run-verified-gate.py` (KFD gfx topology check + live
+   loopback chat completion + correctness probe), writes the
+   canonical `strixd.verified-gate.v1` report, signs it keyless with
+   cosign (pinned `verified-gate.yml@refs/heads/main` identity), and
+   uploads artifact `verified-gate-<runner_id>` containing
+   `gate-report.json` + `gate-report.json.bundle`. Promote accepts
+   only a successful main-branch dispatch run of that workflow
+   (`gate_run_id`), downloads the artifact via GitHub API (never an
+   arbitrary URL), verifies the detached bundle before trusting any
+   field, and promotes exactly the gated digest. Populated `verified`
+   channels are additionally guarded in CI: `runners.json.bundle`
+   must verify against the manifest (pinned
+   nightly-build/promote-verified identity allowlist) or direct edits
+   fail `check-publication-gate.py` / `check-runners-consistency.py`.
 3. Core verifier (strixd-owned, S-16/S-43): registry/downloader
    verifies the bundle **before parsing** `runners.json`
    (`cosign verify-blob --bundle … --certificate-identity-regexp

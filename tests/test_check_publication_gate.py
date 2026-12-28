@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,36 @@ GATE = REPO_ROOT / "scripts" / "check-publication-gate.py"
 UPDATER = REPO_ROOT / "scripts" / "update-runners-json.py"
 SHA = "e" * 64
 URL = "https://example.invalid/pkg.tar.gz"
-_ENV_FALLBACKS = {"RUNNERS_JSON", "RUNNER_ID", "CHANNEL", "VERSION", "URL", "SHA256"}
+_ENV_FALLBACKS = {
+    "RUNNERS_JSON",
+    "RUNNER_ID",
+    "CHANNEL",
+    "VERSION",
+    "URL",
+    "SHA256",
+    "COSIGN_BIN",
+    "STRIXD_CATALOG_VERIFY_KEY",
+}
+_CATALOG_IDENTITY = (
+    r"^https://github[.]com/Heretek-AI/strixd-runners/"
+    r"[.]github/workflows/(nightly-build|promote-verified)[.]yml@refs/heads/main$"
+)
+_ISSUER = "https://token.actions.githubusercontent.com"
+_FAKE_COSIGN = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_COSIGN_LOG"
+if [ "${FAKE_COSIGN_RC:-0}" != "0" ]; then
+  echo "injected cosign verification failure" >&2
+  exit "${FAKE_COSIGN_RC:-1}"
+fi
+exit 0
+"""
+
+
+def cosign_bin() -> str | None:
+    env_bin = os.environ.get("COSIGN_BIN")
+    if env_bin and Path(env_bin).is_file():
+        return env_bin
+    return shutil.which("cosign")
 
 
 def triple(version: str = "b12000") -> dict:
@@ -64,14 +94,37 @@ def manifest(entries: list, rocm_nightly: object = None) -> dict:
 
 
 class PublicationGateTest(unittest.TestCase):
-    def run_gate(self, manifest_obj: dict, *extra: str) -> subprocess.CompletedProcess:
+    last_cosign_argv: str = ""
+
+    def run_gate(
+        self,
+        manifest_obj: dict,
+        *extra: str,
+        with_bundle: bool = False,
+        fake_cosign_rc: int | None = None,
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "runners.json").write_text(
                 json.dumps(manifest_obj), encoding="utf-8"
             )
             env = {k: v for k, v in os.environ.items() if k not in _ENV_FALLBACKS}
-            return subprocess.run(
+            argv_log = root / "cosign.log"
+            if with_bundle:
+                (root / "runners.json.bundle").write_text(
+                    '{"fake": true}\n', encoding="utf-8"
+                )
+            if fake_cosign_rc is not None:
+                fake = root / "cosign"
+                fake.write_text(_FAKE_COSIGN, encoding="utf-8")
+                fake.chmod(0o755)
+                env["COSIGN_BIN"] = str(fake)
+                env["FAKE_COSIGN_LOG"] = str(argv_log)
+                env["FAKE_COSIGN_RC"] = str(fake_cosign_rc)
+            if extra_env:
+                env.update(extra_env)
+            result = subprocess.run(
                 [sys.executable, str(GATE), *extra],
                 cwd=root,
                 env=env,
@@ -80,6 +133,10 @@ class PublicationGateTest(unittest.TestCase):
                 timeout=60,
                 check=False,
             )
+            self.last_cosign_argv = (
+                argv_log.read_text(encoding="utf-8") if argv_log.exists() else ""
+            )
+            return result
 
     def full_manifest(self, **entry_kwargs: object) -> dict:
         return manifest(
@@ -154,6 +211,114 @@ class PublicationGateTest(unittest.TestCase):
             result = self.run_gate(manifest([entry(supports={"accel": bad})]))
             self.assertEqual(result.returncode, 1, f"accel={bad!r} must fail")
             self.assertIn("supports.accel", result.stderr)
+
+    def test_direct_verified_population_without_signed_bundle_fails(self) -> None:
+        result = self.run_gate(self.full_manifest(verified=triple()))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("bundle", result.stderr.lower())
+
+    def test_direct_verified_population_with_invalid_signature_fails(self) -> None:
+        result = self.run_gate(
+            self.full_manifest(verified=triple()),
+            with_bundle=True,
+            fake_cosign_rc=1,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("signature", result.stderr.lower())
+
+    def test_verified_with_valid_signed_catalog_bundle_passes(self) -> None:
+        result = self.run_gate(
+            self.full_manifest(verified=triple()),
+            with_bundle=True,
+            fake_cosign_rc=0,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = self.last_cosign_argv
+        self.assertIn("verify-blob", argv)
+        self.assertIn(_CATALOG_IDENTITY, argv)
+        self.assertIn("--certificate-oidc-issuer", argv)
+        self.assertIn(_ISSUER, argv)
+        self.assertIn("runners.json", argv)
+
+    def test_verified_with_missing_cosign_fails_closed(self) -> None:
+        result = self.run_gate(
+            self.full_manifest(verified=triple()),
+            with_bundle=True,
+            extra_env={"COSIGN_BIN": "/nonexistent/cosign"},
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("cosign", result.stderr.lower())
+
+    @unittest.skipUnless(cosign_bin(), "cosign binary not available")
+    def test_verified_with_local_key_signed_catalog_and_tamper(self) -> None:
+        cosign = cosign_bin()
+        assert cosign is not None
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_obj = self.full_manifest(verified=triple())
+            (root / "runners.json").write_text(
+                json.dumps(manifest_obj), encoding="utf-8"
+            )
+            env = {k: v for k, v in os.environ.items() if k not in _ENV_FALLBACKS}
+            env["COSIGN_BIN"] = cosign
+            env["COSIGN_PASSWORD"] = "testpass"
+            gen = subprocess.run(
+                [
+                    cosign,
+                    "generate-key-pair",
+                    "--output-key-prefix",
+                    str(root / "cosign"),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+                env=env,
+            )
+            self.assertEqual(gen.returncode, 0, gen.stderr)
+            sign = subprocess.run(
+                [
+                    "bash",
+                    str(REPO_ROOT / "scripts" / "sign-runners-json.sh"),
+                    "--file",
+                    "runners.json",
+                    "--key",
+                    str(root / "cosign.key"),
+                    "--bundle",
+                    str(root / "runners.json.bundle"),
+                ],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            self.assertEqual(sign.returncode, 0, sign.stderr)
+            env["STRIXD_CATALOG_VERIFY_KEY"] = str(root / "cosign.pub")
+            good = subprocess.run(
+                [sys.executable, str(GATE)],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(good.returncode, 0, good.stderr)
+            with (root / "runners.json").open("a", encoding="utf-8") as fh:
+                fh.write("\n")
+            tampered = subprocess.run(
+                [sys.executable, str(GATE)],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertNotEqual(tampered.returncode, 0, tampered.stdout)
+            self.assertIn("signature", tampered.stderr.lower())
 
     def test_verified_mismatch_fails(self) -> None:
         result = self.run_gate(

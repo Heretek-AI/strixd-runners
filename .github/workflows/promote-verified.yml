@@ -1,15 +1,21 @@
 name: Promote to verified
 
 # R6 verified-gate promotion (dispatch only; no workflow_run trigger —
-# the gate report is produced by the strixd benchmark suite (M11) and
-# handed to this workflow as a URL, see docs/NOTES.md R6 for the
-# strixd.verified-gate.v1 schema). Validation is strict: the report
-# must pass, and its sha256/version must EQUAL the current nightly
-# entry — promote exactly what was gated. The updater then copies
-# nightly -> verified exactly (same version/url/sha256) and the
-# change lands on protected main via scripts/land-registry-change.sh
-# (bot branch + PR + auto-merge as a GitHub App; direct pushes are
-# ruleset-rejected and workflow-token PRs never run required checks).
+# the gate report is produced by the trusted verified-gate.yml workflow
+# running on the Strix Halo hardware runner, see docs/NOTES.md R6 and
+# docs/SIGNING.md). Promote accepts only that workflow's signed
+# artifact, identified by gate_run_id (never an arbitrary URL):
+#   * the run must be a successful main-branch dispatch of
+#     .github/workflows/verified-gate.yml;
+#   * the downloaded artifact must contain exactly gate-report.json and
+#     gate-report.json.bundle, and validate-gate-report.py verifies the
+#     detached cosign bundle against the pinned verified-gate.yml
+#     identity before trusting any report field;
+#   * sha256/version must EQUAL the current nightly entry — promote
+#     exactly what was gated.
+# The updater copies nightly -> verified and the change lands on
+# protected main via scripts/land-registry-change.sh (bot branch + PR +
+# auto-merge as a GitHub App; the job's GITHUB_TOKEN stays read-only).
 
 on:
   workflow_dispatch:
@@ -18,8 +24,8 @@ on:
         description: "Runner id to promote (e.g. llama-cpp-rocm-gfx1151, or rocm_base)"
         type: string
         required: true
-      gate_report_url:
-        description: "HTTPS URL of the strixd verified-gate report JSON (strixd.verified-gate.v1)"
+      gate_run_id:
+        description: "Successful verified-gate.yml workflow run id whose signed artifact authorizes promotion"
         type: string
         required: true
 
@@ -34,47 +40,108 @@ jobs:
   promote:
     name: Promote ${{ inputs.runner_id }} to verified
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
-      contents: write
-      id-token: write  # cosign keyless signing (S-43)
+      actions: read     # download the trusted verified-gate artifact + run metadata
+      contents: read    # checkout; registry writes use the GitHub App token
+      id-token: write   # cosign keyless signing (S-43)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
 
-      - name: Download gate report
+      - name: Download signed gate report from trusted workflow run
         env:
-          GATE_REPORT_URL: ${{ inputs.gate_report_url }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_FULL: ${{ github.repository }}
+          GATE_RUN_ID: ${{ inputs.gate_run_id }}
+          RUNNER_ID: ${{ inputs.runner_id }}
         run: |
           set -euo pipefail
-          case "$GATE_REPORT_URL" in
-            https://*) ;;
-            *) echo "ERROR: gate_report_url must be an https:// URL" >&2; exit 1 ;;
+          case "$RUNNER_ID" in
+            '' | *[!A-Za-z0-9._-]*)
+              echo "ERROR: invalid runner_id: $RUNNER_ID" >&2
+              exit 1
+              ;;
+            [A-Za-z0-9._-]*)
+              ;;
+            *)
+              echo "ERROR: invalid runner_id: $RUNNER_ID" >&2
+              exit 1
+              ;;
           esac
-          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 \
-            --retry 2 --retry-delay 5 \
-            -o "$RUNNER_TEMP/gate-report.json" "$GATE_REPORT_URL"
-          jq empty "$RUNNER_TEMP/gate-report.json"
+          case "$GATE_RUN_ID" in
+            '' | *[!0-9]*)
+              echo "ERROR: gate_run_id must be numeric: $GATE_RUN_ID" >&2
+              exit 1
+              ;;
+            [0-9]*)
+              ;;
+            *)
+              echo "ERROR: gate_run_id must be numeric: $GATE_RUN_ID" >&2
+              exit 1
+              ;;
+          esac
+          run_json="$(gh api "repos/${REPO_FULL}/actions/runs/${GATE_RUN_ID}")"
+          python3 - "$run_json" "$REPO_FULL" <<'PY'
+          import json
+          import sys
 
-      - name: Validate gate report against nightly
-        env:
-          RUNNER_ID: ${{ inputs.runner_id }}
-        run: |
-          set -euo pipefail
-          python3 scripts/validate-gate-report.py \
-            --id "$RUNNER_ID" \
-            --report "$RUNNER_TEMP/gate-report.json" \
-            --runners-json runners.json
+          try:
+              run = json.loads(sys.argv[1])
+          except json.JSONDecodeError as exc:
+              raise SystemExit(f"ERROR: invalid workflow run metadata JSON: {exc}")
+          if not isinstance(run, dict):
+              raise SystemExit("ERROR: workflow run metadata must be a JSON object")
+          expected_repo = sys.argv[2]
+          repo_name = (run.get("repository") or {}).get("full_name")
+          checks = [
+              (run.get("path") == ".github/workflows/verified-gate.yml",
+               f"gate report run is not .github/workflows/verified-gate.yml: {run.get('path')!r}"),
+              (run.get("event") == "workflow_dispatch",
+               f"gate report run event must be workflow_dispatch: {run.get('event')!r}"),
+              (run.get("head_branch") == "main",
+               f"gate report run must be from main: {run.get('head_branch')!r}"),
+              (run.get("status") == "completed",
+               f"gate report run is not completed: {run.get('status')!r}"),
+              (run.get("conclusion") == "success",
+               f"gate report run did not succeed: {run.get('conclusion')!r}"),
+              (repo_name == expected_repo,
+               f"gate report run repository mismatch: {repo_name!r} != {expected_repo!r}"),
+          ]
+          failed = [message for ok, message in checks if not ok]
+          if failed:
+              for message in failed:
+                  print(f"ERROR: {message}", file=sys.stderr)
+              sys.exit(1)
+          PY
+          gate_dir="$RUNNER_TEMP/gate"
+          rm -rf "$gate_dir"
+          mkdir -p "$gate_dir"
+          gh run download "$GATE_RUN_ID" --repo "$REPO_FULL" \
+            --name "verified-gate-${RUNNER_ID}" --dir "$gate_dir"
+          python3 - "$gate_dir" <<'PY'
+          import sys
+          from pathlib import Path
 
-      - name: Promote nightly to verified
-        env:
-          RUNNER_ID: ${{ inputs.runner_id }}
-        run: |
-          set -euo pipefail
-          python3 scripts/update-runners-json.py \
-            --id "$RUNNER_ID" --channel verified
+          root = Path(sys.argv[1])
+          allowed = {"gate-report.json", "gate-report.json.bundle"}
+          if not root.is_dir():
+              raise SystemExit("ERROR: downloaded gate artifact directory is missing")
+          entries = list(root.iterdir())
+          names = {entry.name for entry in entries}
+          if names != allowed:
+              raise SystemExit(
+                  f"ERROR: gate artifact must contain exactly {sorted(allowed)}; got {sorted(names)}"
+              )
+          for entry in entries:
+              if entry.is_symlink() or not entry.is_file():
+                  raise SystemExit(
+                      f"ERROR: gate artifact entry must be a regular file: {entry.name}"
+                  )
+          PY
+
       - name: Install cosign 3.1.7 (SHA-256 verified)
         env:
           COSIGN_VERSION: "3.1.7"
@@ -102,6 +169,25 @@ jobs:
           printf '%s  %s\n' "$sum" "$tmp/cosign" | sha256sum -c -
           sudo install -m 0755 "$tmp/cosign" /usr/local/bin/cosign
           cosign version >/dev/null && echo "cosign ${COSIGN_VERSION} installed"
+
+      - name: Validate signed gate report against nightly
+        env:
+          RUNNER_ID: ${{ inputs.runner_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/validate-gate-report.py \
+            --id "$RUNNER_ID" \
+            --report "$RUNNER_TEMP/gate/gate-report.json" \
+            --bundle "$RUNNER_TEMP/gate/gate-report.json.bundle" \
+            --runners-json runners.json
+
+      - name: Promote nightly to verified
+        env:
+          RUNNER_ID: ${{ inputs.runner_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/update-runners-json.py \
+            --id "$RUNNER_ID" --channel verified
 
       - name: Sign runners.json (keyless, confirmed S-43 identity)
         env:

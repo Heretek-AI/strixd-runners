@@ -32,12 +32,26 @@ Evidence requirements for ``result == "pass"`` (S-38):
     freshness window (default 24h; ``--max-age-hours``, 0 = off)
     and not more than 5 minutes in the future
 
+Evidence authenticity (fail-closed):
+  * the report must carry a detached cosign bundle (default
+    ``<report>.bundle``; override with ``--bundle``) produced by the
+    pinned ``verified-gate.yml`` workflow identity and verified with
+    ``cosign verify-blob`` before any report fields are trusted
+  * ``--verify-key <public-key>`` (or ``GATE_REPORT_VERIFY_KEY``)
+    verifies an offline/local-key bundle (tests/local only; the
+    promotion workflow uses the pinned keyless identity)
+  * unsigned reports, missing bundles, wrong identities, and failed
+    signatures are refused
+
 Usage:
   validate-gate-report.py --id <runner-id> --report <gate-report.json>
+      [--bundle <gate-report.json.bundle>] [--verify-key <pub>]
       [--runners-json runners.json]
 
-Environment fallbacks: RUNNER_ID, GATE_REPORT, RUNNERS_JSON.
-No network calls are made.
+Environment fallbacks: RUNNER_ID, GATE_REPORT, GATE_REPORT_BUNDLE,
+GATE_REPORT_VERIFY_KEY, RUNNERS_JSON, COSIGN_BIN.
+No network calls are made by this script itself; keyless cosign
+verification uses transparency-log verification via the cosign binary.
 """
 
 from __future__ import annotations
@@ -48,12 +62,20 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 EXPECTED_SCHEMA = "strixd.verified-gate.v1"
 ROCM_BASE_IDS = ("rocm_base", "rocm-nightly-gfx1151")
+GATE_REPORT_IDENTITY_REGEXP = (
+    r"^https://github[.]com/Heretek-AI/strixd-runners/"
+    r"[.]github/workflows/verified-gate[.]yml@refs/heads/main$"
+)
+GATE_REPORT_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
+COSIGN_BIN_ENV = "COSIGN_BIN"
+VERIFY_KEY_ENV = "GATE_REPORT_VERIFY_KEY"
 
 
 def fail(message: str) -> "SystemExit":
@@ -137,6 +159,66 @@ def _load_json_object(path: Path, label: str, display_path: str) -> dict:
     if not isinstance(value, dict):
         raise fail(f"{label} top level must be a JSON object")
     return value
+
+
+def _verify_report_signature(
+    report_path: Path, bundle_path: Path, verify_key_raw: str
+) -> None:
+    """Verify the gate report's detached cosign bundle, fail closed."""
+    if not report_path.is_file():
+        raise fail(f"gate report not found: {report_path.name}")
+    if not bundle_path.is_file():
+        raise fail(
+            "gate report signature bundle not found: "
+            f"{bundle_path.name}; unsigned reports are refused"
+        )
+    cosign = os.environ.get(COSIGN_BIN_ENV) or "cosign"
+    if verify_key_raw:
+        key_path = _resolve_input_path(verify_key_raw)
+        if not key_path.is_file():
+            raise fail(f"gate report verification key not found: {verify_key_raw}")
+        cmd = [
+            cosign,
+            "verify-blob",
+            "--key",
+            str(key_path),
+            "--bundle",
+            str(bundle_path),
+            "--insecure-ignore-tlog=true",
+            str(report_path),
+        ]
+    else:
+        cmd = [
+            cosign,
+            "verify-blob",
+            "--bundle",
+            str(bundle_path),
+            "--certificate-identity-regexp",
+            GATE_REPORT_IDENTITY_REGEXP,
+            "--certificate-oidc-issuer",
+            GATE_REPORT_OIDC_ISSUER,
+            str(report_path),
+        ]
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except FileNotFoundError:
+        raise fail(f"cosign not found (set {COSIGN_BIN_ENV}): {cosign}")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise fail(f"gate report signature verification failed to run: {exc}")
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip().replace("\n", " ")
+        if len(detail) > 500:
+            detail = detail[:500] + "..."
+        raise fail(
+            "gate report signature verification failed: "
+            f"{detail or f'cosign exited {result.returncode}'}"
+        )
 
 
 def _parse_evaluated_at(report: dict) -> datetime.datetime | None:
@@ -261,6 +343,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--id", default=os.environ.get("RUNNER_ID", ""))
     parser.add_argument("--report", default=os.environ.get("GATE_REPORT", ""))
     parser.add_argument(
+        "--bundle", default=os.environ.get("GATE_REPORT_BUNDLE", "")
+    )
+    parser.add_argument(
+        "--verify-key", default=os.environ.get(VERIFY_KEY_ENV, "")
+    )
+    parser.add_argument(
         "--runners-json", default=os.environ.get("RUNNERS_JSON", "runners.json")
     )
     parser.add_argument(
@@ -286,6 +374,9 @@ def main(argv: list[str] | None = None) -> int:
         raise fail("--report (or GATE_REPORT) is required")
 
     report_path = _resolve_input_path(args.report)
+    bundle_arg = args.bundle or f"{args.report}.bundle"
+    bundle_path = _resolve_input_path(bundle_arg)
+    _verify_report_signature(report_path, bundle_path, args.verify_key)
     report = _load_json_object(report_path, "gate report", args.report)
 
     _validate_optional_fields(report)

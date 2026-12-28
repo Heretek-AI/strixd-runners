@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,19 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "check-runners-consistency.py"
+_CATALOG_IDENTITY = (
+    r"^https://github[.]com/Heretek-AI/strixd-runners/"
+    r"[.]github/workflows/(nightly-build|promote-verified)[.]yml@refs/heads/main$"
+)
+_ISSUER = "https://token.actions.githubusercontent.com"
+_FAKE_COSIGN = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_COSIGN_LOG"
+if [ "${FAKE_COSIGN_RC:-0}" != "0" ]; then
+  echo "injected cosign verification failure" >&2
+  exit "${FAKE_COSIGN_RC:-1}"
+fi
+exit 0
+"""
 _spec = importlib.util.spec_from_file_location("consistency", SCRIPT)
 assert _spec is not None and _spec.loader is not None
 consistency = importlib.util.module_from_spec(_spec)
@@ -127,6 +141,95 @@ class ManifestConsistencyCliTest(unittest.TestCase):
             timeout=60,
             check=False,
         )
+
+    def run_cli_with_provenance(
+        self,
+        root: Path,
+        manifest_obj: dict,
+        *,
+        with_bundle: bool = False,
+        fake_cosign_rc: int | None = None,
+    ) -> tuple[subprocess.CompletedProcess, str]:
+        (root / "runners.json").write_text(json.dumps(manifest_obj), encoding="utf-8")
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k
+            not in {
+                "COSIGN_BIN",
+                "STRIXD_CATALOG_VERIFY_KEY",
+            }
+        }
+        log = root / "cosign.log"
+        if with_bundle:
+            (root / "runners.json.bundle").write_text(
+                '{"fake": true}\n', encoding="utf-8"
+            )
+        if fake_cosign_rc is not None:
+            fake = root / "cosign"
+            fake.write_text(_FAKE_COSIGN, encoding="utf-8")
+            fake.chmod(0o755)
+            env["COSIGN_BIN"] = str(fake)
+            env["FAKE_COSIGN_LOG"] = str(log)
+            env["FAKE_COSIGN_RC"] = str(fake_cosign_rc)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--root", str(root)],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        argv = log.read_text(encoding="utf-8") if log.exists() else ""
+        return result, argv
+
+    def direct_verified_manifest(self, root: Path) -> dict:
+        manifest_obj = self.write_tree(root, "rocm-gfx1151")
+        nightly = {
+            "version": "b1.0",
+            "url": "https://example.invalid/pkg.deb",
+            "sha256": "a" * 64,
+        }
+        manifest_obj["runners"][0]["channels"]["nightly"] = nightly
+        manifest_obj["runners"][0]["channels"]["verified"] = dict(nightly)
+        return manifest_obj
+
+    def test_direct_verified_population_without_signed_bundle_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result, _ = self.run_cli_with_provenance(
+                root, self.direct_verified_manifest(root)
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("bundle", result.stderr.lower())
+
+    def test_direct_verified_population_with_invalid_signature_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result, _ = self.run_cli_with_provenance(
+                root,
+                self.direct_verified_manifest(root),
+                with_bundle=True,
+                fake_cosign_rc=1,
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("signature", result.stderr.lower())
+
+    def test_direct_verified_population_with_valid_signed_bundle_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result, argv = self.run_cli_with_provenance(
+                root,
+                self.direct_verified_manifest(root),
+                with_bundle=True,
+                fake_cosign_rc=0,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("verify-blob", argv)
+            self.assertIn(_CATALOG_IDENTITY, argv)
+            self.assertIn("--certificate-oidc-issuer", argv)
+            self.assertIn(_ISSUER, argv)
 
     def test_rocm_entry_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

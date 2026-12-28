@@ -38,6 +38,14 @@ import re
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from verified_provenance import (  # noqa: E402
+    ProvenanceError,
+    has_populated_verified,
+    verify_catalog_bundle,
+)
+
 EXPECTED_SCHEMA = "strixd.runners.v1"
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 BUILD_RE = re.compile(r"(?<![A-Za-z0-9])b(\d+)(?![A-Za-z0-9])")
@@ -217,21 +225,58 @@ def _targets(manifest: dict) -> list[tuple[str, dict]]:
     return targets
 
 
-def check(manifest: dict, *, require_populated: bool) -> list[str]:
-    errors: list[str] = []
-    if manifest.get("schema") != EXPECTED_SCHEMA:
-        errors.append(f"schema must be {EXPECTED_SCHEMA!r}")
-    targets = _targets(manifest)
+def _sequence_errors(manifest: dict) -> list[str]:
     runners = manifest.get("runners")
     if not isinstance(runners, list) or not runners:
-        errors.append("runners must be a non-empty array")
+        return ["runners must be a non-empty array"]
+    return []
+
+
+def _target_errors(targets: list[tuple[str, dict]]) -> list[str]:
+    errors: list[str] = []
     for name, entry in targets:
         where = f"runner {name!r}" if name != "rocm_base" else "rocm_base"
         errors.extend(_check_supports(entry, where))
         errors.extend(_malformed(where, entry))
         errors.extend(_floor_errors(where, entry))
         errors.extend(_verified_equality(where, entry))
+    return errors
+
+
+def _provenance_errors(
+    manifest: dict, manifest_path: Path | None, root: Path | None
+) -> list[str]:
+    if not has_populated_verified(manifest):
+        return []
+    if manifest_path is None:
+        return [
+            "verified channel is populated but manifest path is unavailable "
+            "for signed catalog provenance verification"
+        ]
+    try:
+        verify_catalog_bundle(
+            manifest_path, root=(root if root is not None else Path.cwd())
+        )
+    except ProvenanceError as exc:
+        return [str(exc)]
+    return []
+
+
+def check(
+    manifest: dict,
+    *,
+    require_populated: bool,
+    manifest_path: Path | None = None,
+    root: Path | None = None,
+) -> list[str]:
+    errors: list[str] = []
+    if manifest.get("schema") != EXPECTED_SCHEMA:
+        errors.append(f"schema must be {EXPECTED_SCHEMA!r}")
+    targets = _targets(manifest)
+    errors.extend(_sequence_errors(manifest))
+    errors.extend(_target_errors(targets))
     errors.extend(_completeness(targets, require_populated))
+    errors.extend(_provenance_errors(manifest, manifest_path, root))
     return errors
 
 
@@ -282,7 +327,12 @@ def main(argv: list[str] | None = None) -> int:
             f"refusing to access a path outside the working directory: {args.runners_json}"
         )
     manifest = _load_manifest(path)
-    errors = check(manifest, require_populated=args.require_populated)
+    errors = check(
+        manifest,
+        require_populated=args.require_populated,
+        manifest_path=path,
+        root=Path.cwd(),
+    )
     if errors:
         for message in errors:
             print(f"ERROR: {message}", file=sys.stderr)

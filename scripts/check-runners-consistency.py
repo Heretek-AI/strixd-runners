@@ -18,9 +18,14 @@ this script verifies, without executing any build script:
   no-op ``;;`` branch, so an explicit ``vulkan) die ...`` rejection
   branch never counts.
 
+A populated ``verified`` channel also requires a valid cosign-signed
+``<runners-json>.bundle`` covering the exact manifest bytes; direct
+verified edits bypassing promotion fail closed.
+
 Exit 1 with ``ERROR:`` lines on stderr naming every offending entry.
-No network calls are made. Input paths are confined to the repo
-root (``--root``, default the current directory).
+No network calls are made (except cosign bundle verification when a
+``verified`` channel is populated). Input paths are confined to the
+repo root (``--root``, default the current directory).
 
 Usage:
   check-runners-consistency.py [--runners-json runners.json]
@@ -34,6 +39,14 @@ import json
 import re
 import sys
 from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from verified_provenance import (  # noqa: E402
+    ProvenanceError,
+    has_populated_verified,
+    verify_catalog_bundle,
+)
 
 EXPECTED_SCHEMA = "strixd.runners.v1"
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -326,7 +339,9 @@ def _check_entry(
     return errors
 
 
-def check_manifest(manifest: object, root: Path) -> list[str]:
+def check_manifest(
+    manifest: object, root: Path, manifest_path: Path | None = None
+) -> list[str]:
     if not isinstance(manifest, dict):
         return ["runners.json top level must be a JSON object"]
     errors: list[str] = []
@@ -339,6 +354,17 @@ def check_manifest(manifest: object, root: Path) -> list[str]:
     seen_ids: set[str] = set()
     for index, entry in enumerate(runners):
         errors.extend(_check_entry(entry, index, seen_ids, root))
+    if has_populated_verified(manifest):
+        if manifest_path is None:
+            errors.append(
+                "verified channel is populated but manifest path is unavailable "
+                "for signed catalog provenance verification"
+            )
+        else:
+            try:
+                verify_catalog_bundle(manifest_path, root=root)
+            except ProvenanceError as exc:
+                errors.append(str(exc))
     return errors
 
 
@@ -364,13 +390,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", default=".")
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
-    path = _resolve_inside(root, args.runners_json)
-    if path is None:
+    candidate = Path(args.runners_json)
+    resolved = (
+        candidate if candidate.is_absolute() else Path.cwd().resolve() / candidate
+    ).resolve()
+    if not resolved.is_relative_to(root):
         raise fail(
             f"refusing to access a path outside the repo root: {args.runners_json}"
         )
+    path = resolved
     manifest = _load_manifest(path)
-    errors = check_manifest(manifest, root)
+    errors = check_manifest(manifest, root, path)
     if errors:
         for message in errors:
             print(f"ERROR: {message}", file=sys.stderr)
