@@ -2036,3 +2036,47 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
   `/opt/xilinx/xrt/lib/` for `libgufo_npu_xrt.so` (host-built stub XRT
   libs) and `gufo --version` exited 0. Real XRT/amdxdna hardware NPU
   compute was not run; full OCI build was not run locally.
+
+## Packaging remediation 2026-12-28 — project-maya maya.sh launcher + server tree (issue #235)
+
+- **Root cause:** strixd's `project-maya` adapter execs `maya.sh`
+  (`crates/strixd-runtime/src/adapters.rs`), but the Runner packaged
+  only the compiled engines `maya`, `maya-ds4`, `maya-mm3` — no
+  `maya.sh` and none of the Python server tree (`maya.py`, `setup.py`,
+  `serve/`, `tools/`). Upstream `maya.sh` also creates its private
+  `.venv` inside its own directory, which fails under a read-only
+  `/opt` DynamicUser service.
+- **Fix:** `runners/project-maya/maya.sh` is an adapted launcher (based
+  on upstream `maya.sh` at pinned `mw00/project-maya@51748ca0ee99`):
+  it resolves `../lib/project-maya`, requires Python >= 3.10, runs the
+  shipped `maya.py` directly with system `python3` (exports `MAYA_SH=1`
+  so maya.py does not re-exec maya.sh, `PYTHONDONTWRITEBYTECODE=1` so
+  nothing writes `.pyc` under `/opt`, and provides a writable `HOME`
+  fallback when the service's HOME is missing/unwritable). The
+  Dockerfile installs the launcher at
+  `/opt/strixd/runners/project-maya/bin/maya.sh`, ships the upstream
+  Python tree (`maya.py`, `setup.py`, `VERSION`, `serve/`, `tools/`,
+  `data/`, `third_party/`, MIT `LICENSE`) under
+  `/opt/strixd/runners/project-maya/lib/project-maya/`, creates
+  `build/` and `build-hip/` engine symlinks to `bin/{maya,maya-ds4,
+  maya-mm3}` so upstream `maya.py` resolves its installed engines, and
+  installs `python3-jinja2` (the server imports jinja2 at startup; the
+  rest of the server is stdlib plus lazy optional vision modules).
+  `nfpm.yaml` packages both `bin/` and `lib/project-maya/` and the
+  renderer declares `python3` + `python3-jinja2` deps for deb and rpm
+  (`python3-venv` is not needed). `build.sh --skip-oci` takes a tree
+  root (`bin/` + `lib/project-maya/`), validates the launcher/tree
+  files and runs `maya.sh --help` while asserting no `.venv` is
+  created in the staged bin dir.
+- **Verified locally (2026-12-28):** extracted the upstream pinned
+  tree to a read-only bind mount with only `python3` + `python3-jinja2`
+  installed in clean `ubuntu:24.04`; `bin/maya.sh --help` exited 0 and
+  `import serve.server` succeeded with no `.venv` created. Packaged a
+  real upstream tree + stub binaries with nfpm 2.49.2: `.deb`/`.rpm`
+  contain `/opt/strixd/runners/project-maya/bin/maya.sh` (0755),
+  `lib/project-maya/{maya.py,setup.py,VERSION,serve/,tools/,...}`, and
+  deb/rpm dependencies `python3`, `python3-jinja2`; `build.sh
+  --skip-oci` fails closed when the supplied tree lacks the launcher
+  tree. Full OCI build/compile and a live model launch were not run
+  locally. No strixd adapter change is required: native/container
+  launches keep resolving `maya.sh` from the runner bin dir/PATH.

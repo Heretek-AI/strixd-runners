@@ -4,9 +4,13 @@
 #                from runners/project-maya/Dockerfile, layering on the
 #                strixd-rocm-nightly-gfx1151 base (rocm-gfx1151 only)
 #   * .deb/.rpm  via nfpm (package name strixd-runner-project-maya,
-#                installed under /opt/strixd/runners/project-maya/bin)
+#                installed under /opt/strixd/runners/project-maya/bin
+#                plus the upstream Python server tree under
+#                /opt/strixd/runners/project-maya/lib/project-maya)
 # The packages depend on strixd-rocm-nightly-gfx1151 (the HIP Engines
-# maya, maya-ds4 and maya-mm3 run against the ROCm nightly base).
+# maya, maya-ds4 and maya-mm3 run against the ROCm nightly base) and
+# python3 + python3-jinja2 (the shipped maya.sh launcher runs maya.py
+# with system Python without creating a .venv inside read-only /opt).
 # Upstream has no Vulkan path (verified in docs/NOTES.md, R4), so the
 # only configuration is rocm-gfx1151; --configuration vulkan is
 # rejected rather than packaging a fabricated Vulkan build.
@@ -29,7 +33,8 @@
 #   NFPM_BIN             nfpm binary (default: nfpm)
 #   NFPM_CONFIG          nfpm template (default: runners/project-maya/nfpm.yaml)
 #   OUTPUT_DIR           package output dir (default: <repo>/dist)
-#   PROJECT_MAYA_BIN_DIR prebuilt bin dir to package (--skip-oci only)
+#   PROJECT_MAYA_BIN_DIR prebuilt tree root to package (--skip-oci only;
+#                        holds bin/ and lib/project-maya/)
 #   PUSH=1               push the OCI tag (same as --push)
 set -euo pipefail
 
@@ -71,10 +76,14 @@ Builds the project-maya Runner OCI image and .deb/.rpm packages (via nfpm)
 for the rocm-gfx1151 configuration (HIP, layered on the
 ghcr.io/heretek-ai/strixd-rocm-nightly-gfx1151 base). After an OCI build
 the image is smoke-checked in a container (ELF + ldd + maya --help +
-maya-ds4 --version) and /opt/strixd/runners/project-maya/bin/ is copied
-out for packaging. The packaged tree holds maya (the GLM-5.3-Flash
-Engine), maya-ds4 (DeepSeek-V4.1-Flash) and maya-mm3 (MiniMax-M3.1):
-upstream has no Vulkan path, so there is no vulkan configuration.
+maya-ds4 --version + maya.sh --help) and
+/opt/strixd/runners/project-maya/{bin,lib/project-maya}/ are copied out
+for packaging. The packaged tree holds maya (the GLM-5.3-Flash
+Engine), maya-ds4 (DeepSeek-V4.1-Flash) and maya-mm3 (MiniMax-M3.1),
+the maya.sh launcher and the upstream Python server tree (maya.py,
+setup.py, serve/, tools/, data/, third_party/) at
+lib/project-maya/: upstream has no Vulkan path, so there is no vulkan
+configuration.
 
 Options:
   --configuration <name>  rocm-gfx1151 (the only supported configuration;
@@ -84,8 +93,8 @@ Options:
   --rocm-version <v>      ROCm version selecting the base image tag
                           (OCI builds only)
   --rocm-image <ref>      full ROCm base image (OCI builds only)
-  --bin-dir <dir>         prebuilt bin dir holding maya
-                          (--skip-oci packaging path)
+  --bin-dir <dir>         prebuilt tree root holding bin/ and
+                          lib/project-maya/ (--skip-oci packaging path)
   --output-dir <dir>      Package output directory (default: dist/);
                           packages land in <dir>/rocm-gfx1151/
   --image <ref>           OCI repository (default: ghcr.io/heretek-ai/strixd-runner-project-maya)
@@ -420,6 +429,29 @@ OUTPUT_DIR="$(cd -- "$OUTPUT_DIR" && pwd)"
 # usage and returns 0 before any GPU/model work); maya-ds4 supports
 # `maya-ds4 --version`; maya-mm3 has no --help/--version flag (its
 # usage exits 2), so it gets the ELF/ldd checks only (verified R4).
+stage_launcher_assets() {
+  local root="$1" bin="$1/bin" lib="$1/lib/project-maya" engine
+  mkdir -p "$bin" "$lib"
+  [ -x "$bin/maya" ] || die "staged maya is missing or not executable: $bin/maya"
+  [ -x "$bin/maya-ds4" ] || die "staged maya-ds4 is missing or not executable: $bin/maya-ds4"
+  [ -x "$bin/maya-mm3" ] || die "staged maya-mm3 is missing or not executable: $bin/maya-mm3"
+  install -m 0755 "$DOCKERFILE_DIR/maya.sh" "$bin/maya.sh"
+  [ -x "$bin/maya.sh" ] || die "packaged maya.sh launcher is missing or not executable: $bin/maya.sh"
+  [ -f "$lib/maya.py" ] || die "shipped project-maya Python server tree is missing: $lib/maya.py"
+  [ -f "$lib/setup.py" ] || die "shipped project-maya Python server helper is missing: $lib/setup.py"
+  [ -f "$lib/VERSION" ] || die "shipped project-maya VERSION file is missing: $lib/VERSION"
+  [ -f "$lib/serve/server.py" ] || die "shipped project-maya serve/server.py is missing: $lib/serve/server.py"
+  [ -f "$lib/serve/frontend.py" ] || die "shipped project-maya serve/frontend.py is missing: $lib/serve/frontend.py"
+  [ -f "$lib/tools/maya_names.py" ] || die "shipped project-maya tools/maya_names.py is missing: $lib/tools/maya_names.py"
+  [ -f "$lib/tools/maya_quants.py" ] || die "shipped project-maya tools/maya_quants.py is missing: $lib/tools/maya_quants.py"
+  rm -rf "$lib/build-hip" "$lib/build"
+  mkdir -p "$lib/build-hip" "$lib/build"
+  for engine in maya maya-ds4 maya-mm3; do
+    ln -sfn "../../../bin/$engine" "$lib/build-hip/$engine"
+    ln -sfn "../../../bin/$engine" "$lib/build/$engine"
+  done
+}
+
 check_elf_ldd() {
   local bin="$1" file_out ldd_out label
   label="$(basename -- "$bin")"
@@ -446,10 +478,12 @@ check_elf_ldd() {
 }
 
 smoke_check_local() {
-  local dir="$1" help_out version_out
+  local root="$1" dir="$1/bin" lib="$1/lib/project-maya" help_out version_out launcher_out
   command -v file >/dev/null 2>&1 || die "file is required but not found in PATH"
   command -v ldd >/dev/null 2>&1 || die "ldd is required but not found in PATH"
   command -v timeout >/dev/null 2>&1 || die "timeout is required but not found in PATH"
+  command -v python3 >/dev/null 2>&1 || die "python3 is required to smoke-check maya.sh"
+  stage_launcher_assets "$root"
   [ -e "$dir/maya" ] || die "maya binary is required next to the tree: $dir/maya"
   check_elf_ldd "$dir/maya"
   if ! help_out="$(timeout 30 "$dir/maya" --help 2>&1)"; then
@@ -470,11 +504,20 @@ smoke_check_local() {
   # gets the ELF/ldd checks only, like the OCI path's staged tree.
   [ -e "$dir/maya-mm3" ] || die "maya-mm3 sibling Engine is required next to maya: $dir/maya-mm3"
   check_elf_ldd "$dir/maya-mm3"
+  if ! launcher_out="$(timeout 30 "$dir/maya.sh" --help 2>&1)"; then
+    die "maya.sh --help failed: $dir/maya.sh ($launcher_out)"
+  fi
+  log "maya.sh --help output:"
+  printf '%s\n' "$launcher_out"
+  [ ! -e "$dir/.venv" ] || die "maya.sh must not create .venv in the packaged read-only bin dir: $dir/.venv"
+  [ -e "$lib/build-hip/maya" ] || die "compatibility engine symlink is missing: $lib/build-hip/maya"
 }
 
-# --- OCI build (and staging the bin tree for packaging) ---
+# --- OCI build (and staging the runner tree for packaging) ---
 # Per-run staging dir avoids races when two invocations overlap.
-staging_bin="$workdir/project-maya/bin"
+staging_root="$workdir/project-maya"
+staging_bin="$staging_root/bin"
+staging_lib="$staging_root/lib/project-maya"
 
 if [ "$skip_oci" = false ]; then
   if [ -n "${CONTAINER_ENGINE:-}" ]; then
@@ -580,7 +623,7 @@ if [ "$skip_oci" = false ]; then
 
   log "Smoke-checking $IMAGE:$IMAGE_TAG in a container ..."
   "$ENGINE" run --rm --entrypoint sh "$IMAGE:$IMAGE_TAG" -c \
-    'file /opt/strixd/runners/project-maya/bin/maya | grep -q ELF && { ldd /opt/strixd/runners/project-maya/bin/maya 2>&1 || ldd /opt/strixd/runners/project-maya/bin/maya 2>&1 | grep -q "not a dynamic executable"; } && ! ldd /opt/strixd/runners/project-maya/bin/maya 2>&1 | grep -q "not found" && file /opt/strixd/runners/project-maya/bin/maya-ds4 | grep -q ELF && { ldd /opt/strixd/runners/project-maya/bin/maya-ds4 2>&1 || ldd /opt/strixd/runners/project-maya/bin/maya-ds4 2>&1 | grep -q "not a dynamic executable"; } && ! ldd /opt/strixd/runners/project-maya/bin/maya-ds4 2>&1 | grep -q "not found" && file /opt/strixd/runners/project-maya/bin/maya-mm3 | grep -q ELF && { ldd /opt/strixd/runners/project-maya/bin/maya-mm3 2>&1 || ldd /opt/strixd/runners/project-maya/bin/maya-mm3 2>&1 | grep -q "not a dynamic executable"; } && ! ldd /opt/strixd/runners/project-maya/bin/maya-mm3 2>&1 | grep -q "not found" && timeout 30 /opt/strixd/runners/project-maya/bin/maya --help && timeout 30 /opt/strixd/runners/project-maya/bin/maya-ds4 --version'
+    'file /opt/strixd/runners/project-maya/bin/maya | grep -q ELF && { ldd /opt/strixd/runners/project-maya/bin/maya 2>&1 || ldd /opt/strixd/runners/project-maya/bin/maya 2>&1 | grep -q "not a dynamic executable"; } && ! ldd /opt/strixd/runners/project-maya/bin/maya 2>&1 | grep -q "not found" && file /opt/strixd/runners/project-maya/bin/maya-ds4 | grep -q ELF && { ldd /opt/strixd/runners/project-maya/bin/maya-ds4 2>&1 || ldd /opt/strixd/runners/project-maya/bin/maya-ds4 2>&1 | grep -q "not a dynamic executable"; } && ! ldd /opt/strixd/runners/project-maya/bin/maya-ds4 2>&1 | grep -q "not found" && file /opt/strixd/runners/project-maya/bin/maya-mm3 | grep -q ELF && { ldd /opt/strixd/runners/project-maya/bin/maya-mm3 2>&1 || ldd /opt/strixd/runners/project-maya/bin/maya-mm3 2>&1 | grep -q "not a dynamic executable"; } && ! ldd /opt/strixd/runners/project-maya/bin/maya-mm3 2>&1 | grep -q "not found" && timeout 30 /opt/strixd/runners/project-maya/bin/maya --help && timeout 30 /opt/strixd/runners/project-maya/bin/maya-ds4 --version && test -x /opt/strixd/runners/project-maya/bin/maya.sh && test -f /opt/strixd/runners/project-maya/lib/project-maya/maya.py && test -f /opt/strixd/runners/project-maya/lib/project-maya/serve/server.py && timeout 30 /opt/strixd/runners/project-maya/bin/maya.sh --help'
 
   if [ "$push" = true ]; then
     log "Pushing $IMAGE:$IMAGE_TAG ..."
@@ -588,23 +631,38 @@ if [ "$skip_oci" = false ]; then
   fi
 
   if [ "$skip_packages" = false ]; then
-    mkdir -p "$staging_bin"
+    mkdir -p "$staging_bin" "$staging_lib"
     container_id="$("$ENGINE" create "$IMAGE:$IMAGE_TAG")"
     log "Copying /opt/strixd/runners/project-maya/bin/ out of the built image ..."
     "$ENGINE" cp "$container_id:/opt/strixd/runners/project-maya/bin/." "$staging_bin/"
+    log "Copying /opt/strixd/runners/project-maya/lib/project-maya/ out of the built image ..."
+    "$ENGINE" cp "$container_id:/opt/strixd/runners/project-maya/lib/project-maya/." "$staging_lib/"
     "$ENGINE" rm -f "$container_id" >/dev/null
     container_id=""
-    [ -x "$staging_bin/maya" ] || die "staged maya is missing or not executable: $staging_bin/maya"
-    [ -x "$staging_bin/maya-ds4" ] || die "staged maya-ds4 is missing or not executable: $staging_bin/maya-ds4"
-    [ -x "$staging_bin/maya-mm3" ] || die "staged maya-mm3 is missing or not executable: $staging_bin/maya-mm3"
+    stage_launcher_assets "$staging_root"
+    [ -f "$staging_lib/maya.py" ] || die "staged maya.py is missing: $staging_lib/maya.py"
+    [ -f "$staging_lib/serve/server.py" ] || die "staged serve/server.py is missing: $staging_lib/serve/server.py"
   fi
 else
-  # No OCI build: smoke-check and package a supplied prebuilt bin tree.
-  [ -n "$PROJECT_MAYA_BIN_DIR" ] || die "--skip-oci requires --bin-dir or PROJECT_MAYA_BIN_DIR (a bin dir holding maya)"
+  # No OCI build: smoke-check and package a supplied prebuilt tree.
+  [ -n "$PROJECT_MAYA_BIN_DIR" ] || die "--skip-oci requires --bin-dir or PROJECT_MAYA_BIN_DIR (a tree root holding bin/ and lib/project-maya/)"
   [ -d "$PROJECT_MAYA_BIN_DIR" ] || die "PROJECT_MAYA_BIN_DIR is not a directory: $PROJECT_MAYA_BIN_DIR"
-  staging_bin="$(cd -- "$PROJECT_MAYA_BIN_DIR" && pwd)"
-  log "Packaging supplied bin dir: $staging_bin"
-  smoke_check_local "$staging_bin"
+  supplied_root="$(cd -- "$PROJECT_MAYA_BIN_DIR" && pwd)"
+  if [ ! -e "$supplied_root/bin/maya" ] && [ -e "$supplied_root/maya" ]; then
+    legacy_parent="$(cd -- "$supplied_root/.." && pwd)"
+    if [ -d "$legacy_parent/lib/project-maya" ]; then
+      supplied_root="$legacy_parent"
+    fi
+  fi
+  [ -e "$supplied_root/bin/maya" ] || die "--bin-dir must be the runner tree root holding bin/maya, bin/maya.sh and lib/project-maya/maya.py: $supplied_root"
+  staging_root="$workdir/project-maya"
+  mkdir -p "$staging_root"
+  cp -a "$supplied_root/bin" "$staging_root/bin"
+  if [ -d "$supplied_root/lib" ]; then
+    cp -a "$supplied_root/lib" "$staging_root/lib"
+  fi
+  log "Packaging supplied runner tree: $staging_root"
+  smoke_check_local "$staging_root"
 fi
 
 # --- .deb/.rpm via nfpm ---
@@ -617,13 +675,13 @@ if [ "$skip_packages" = false ]; then
   # the concrete version + YAML-quoted staging path, replacing the
   # whole src scalar. The rocm-gfx1151 Runner must keep the ROCm base
   # dependency.
-  python3 - "$NFPM_CONFIG" "$rendered_config" "$RUNNER_VERSION" "$staging_bin" "$PIN_ROCM_VERSION" <<'PY'
+  python3 - "$NFPM_CONFIG" "$rendered_config" "$RUNNER_VERSION" "$staging_bin" "$staging_lib" "$PIN_ROCM_VERSION" <<'PY'
 import json
 import pathlib
 import re
 import sys
 
-src_path, out_path, version, staging, pin_rocm_version = sys.argv[1:6]
+src_path, out_path, version, staging, staging_lib, pin_rocm_version = sys.argv[1:7]
 configuration = "rocm-gfx1151"
 text = pathlib.Path(src_path).read_text()
 text = text.replace("${RUNNER_VERSION:-0.1.0}", version)
@@ -631,22 +689,30 @@ text = text.replace("${RUNNER_VERSION}", version)
 text = text.replace("$RUNNER_VERSION", version)
 quoted_staging = json.dumps(staging.rstrip("/") + "/")
 quoted_staging_plain = json.dumps(staging.rstrip("/"))
+quoted_lib = json.dumps(staging_lib.rstrip("/") + "/")
+quoted_lib_plain = json.dumps(staging_lib.rstrip("/"))
 text, n1 = re.subn(r"""(?:"\./build/project-maya/bin/"|'\./build/project-maya/bin/'|\./build/project-maya/bin/)""", lambda _m: quoted_staging, text)
 text, n2 = re.subn(r"""(?:"\./build/project-maya/bin"|'\./build/project-maya/bin'|\./build/project-maya/bin)""", lambda _m: quoted_staging_plain, text)
-if n1 + n2 == 0:
-    sys.stderr.write("ERROR: staging path placeholder ./build/project-maya/bin not found in nfpm config\n")
+text, n3 = re.subn(r"""(?:"\./build/project-maya/lib/"|'\./build/project-maya/lib/'|\./build/project-maya/lib/)""", lambda _m: quoted_lib, text)
+text, n4 = re.subn(r"""(?:"\./build/project-maya/lib"|'\./build/project-maya/lib'|\./build/project-maya/lib)(?=$|\s|,)""", lambda _m: quoted_lib_plain, text)
+if n1 + n2 == 0 or n3 + n4 == 0:
+    sys.stderr.write("ERROR: staging path placeholder ./build/project-maya/bin or ./build/project-maya/lib not found in nfpm config\n")
     sys.exit(1)
 # Per-packager deps (verified with nfpm 2.49.2: overrides.depends
 # replaces the base depends list): build each packager's list from the
 # template's base depends and any existing overrides.depends, then add
-# the required runtime deps. No extra runtime deps are declared for
-# project-maya: upstream forces GGML_OPENMP OFF for its static ggml
-# (CMakeLists.txt) and links hip::host + roc::hipblas (verified in
-# docs/NOTES.md, R4) -- the HIP runtime libraries come from the ROCm
-# nightly base package, pulled in by the base depends entry. An
-# existing overrides mapping is merged in place (unrelated packager
-# settings preserved, no duplicate top-level keys); one is created
-# only when absent.
+# the required runtime deps. project-maya declares no extra native
+# runtime deps beyond the shipped launcher's Python runtime: upstream
+# forces GGML_OPENMP OFF for its static ggml (CMakeLists.txt) and links
+# hip::host + roc::hipblas (verified in docs/NOTES.md, R4) -- the HIP
+# runtime libraries come from the ROCm nightly base package, pulled in
+# by the base depends entry. The shipped maya.sh launcher runs maya.py
+# with system Python (3.10+) instead of creating a .venv in read-only
+# /opt; the server imports jinja2 at startup, so python3 and
+# python3-jinja2 are declared for both packagers (python3-venv is not
+# needed). An existing overrides mapping is merged in place (unrelated
+# packager settings preserved, no duplicate top-level keys); one is
+# created only when absent.
 def _strip_props(raw):
     # Drop leading YAML anchor/tag property tokens (&anchor, !tag).
     toks = raw.strip().split()
@@ -796,7 +862,10 @@ if pin_rocm_version:
     _pin_rpm = "strixd-rocm-nightly-gfx1151 >= " + pin_rocm_version
 else:
     _pin_deb = _pin_rpm = "strixd-rocm-nightly-gfx1151"
-_required = {"deb": [_pin_deb], "rpm": [_pin_rpm]}
+_required = {
+    "deb": [_pin_deb, "python3", "python3-jinja2"],
+    "rpm": [_pin_rpm, "python3", "python3-jinja2"],
+}
 _existing = {"deb": [], "rpm": []}
 _ov_rng = _top_key_range(_lines, "overrides")
 _ov_indent = None
@@ -972,6 +1041,9 @@ if "${RUNNER_VERSION" in text or "$RUNNER_VERSION" in text:
     sys.exit(1)
 if "./build/project-maya/bin" in text:
     sys.stderr.write("ERROR: unrendered staging path placeholder in nfpm config\n")
+    sys.exit(1)
+if "./build/project-maya/lib" in text:
+    sys.stderr.write("ERROR: unrendered staging lib path placeholder in nfpm config\n")
     sys.exit(1)
 _version_field = re.search(
     r"(?m)^version\s*:\s*\"?([^\s\"]+)\"?", text

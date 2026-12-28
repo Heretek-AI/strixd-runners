@@ -16,3 +16,7 @@ contents:
     dst: /opt/strixd/runners/project-maya/bin
     file_info:
       mode: 0755
+  - src: ./build/project-maya/lib/
+    dst: /opt/strixd/runners/project-maya/lib/project-maya
+    file_info:
+      mode: 0755
