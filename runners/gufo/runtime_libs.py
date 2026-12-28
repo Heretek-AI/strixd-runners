@@ -68,7 +68,6 @@ def _allowed_roots() -> tuple[Path, ...]:
         Path("/lib"),
         Path("/lib64"),
         Path(tempfile.gettempdir()),
-        Path("/var/tmp"),
         Path.cwd(),
     )
     roots: list[Path] = []
