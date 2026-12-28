@@ -50,6 +50,7 @@ def _make_gufo_tree(
     *,
     gufo_source: Path = Path("/bin/true"),
     runtime_libs: tuple[str, ...] = (),
+    xrt: bool = False,
 ) -> Path:
     root = directory / "gufo"
     (root / "bin").mkdir(parents=True)
@@ -63,6 +64,14 @@ def _make_gufo_tree(
         runtime.mkdir(parents=True)
         for name in runtime_libs:
             (runtime / name).write_bytes(b"")
+    if xrt:
+        (root / "xrt" / "lib").mkdir(parents=True)
+        (root / "xrt" / "share" / "cmake" / "XRT").mkdir(parents=True)
+        for name in ("libxrt_coreutil.so.2", "libxrt_driver_xdna.so.2"):
+            shutil.copy2("/bin/true", root / "xrt" / "lib" / name)
+        (root / "xrt" / "share" / "cmake" / "XRT" / "xrt-config.cmake").write_text(
+            "# stub\n", encoding="utf-8"
+        )
     return root
 
 
@@ -134,6 +143,7 @@ class GufoRuntimePackagingTest(unittest.TestCase):
                     "libwebp.so.7",
                     "libopus.so.0",
                 ),
+                xrt=True,
             )
             result, capture = _run_build(root, tmp)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -147,6 +157,49 @@ class GufoRuntimePackagingTest(unittest.TestCase):
         self.assertIn("      - ffmpeg\n", rendered)
         self.assertNotIn("libicu74", rendered)
         self.assertNotIn("./build/gufo", rendered)
+
+    def test_nfpm_template_ships_xrt_payload_and_loader_config(self) -> None:
+        nfpm = (GUFO_DIR / "nfpm.yaml").read_text(encoding="utf-8")
+        self.assertIn("./build/gufo/xrt/", nfpm)
+        self.assertIn("/opt/xilinx/xrt", nfpm)
+        conf = (GUFO_DIR / "strixd-runner-gufo.conf").read_text(encoding="utf-8")
+        self.assertIn("/opt/xilinx/xrt/lib", conf)
+        build_sh = BUILD_SH.read_text(encoding="utf-8")
+        self.assertIn('cp "$container_id:/opt/xilinx/xrt/."', build_sh)
+        self.assertIn("libxrt_coreutil.so.2", build_sh)
+        self.assertIn("libxrt_driver_xdna.so.2", build_sh)
+
+    def test_rejects_missing_xrt_payload_for_both_configurations(self) -> None:
+        for configuration in ("rocm-gfx1151", "rocm-gfx1151-npu"):
+            with self.subTest(configuration=configuration):
+                with tempfile.TemporaryDirectory() as raw:
+                    tmp = Path(raw)
+                    root = _make_gufo_tree(
+                        tmp, runtime_libs=("libicuuc.so.74",), xrt=False
+                    )
+                    result, _ = _run_build(
+                        root, tmp, configuration=configuration
+                    )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("xrt", result.stderr.lower())
+
+    def test_rendered_nfpm_ships_xrt_payload(self) -> None:
+        for configuration in ("rocm-gfx1151", "rocm-gfx1151-npu"):
+            with self.subTest(configuration=configuration):
+                with tempfile.TemporaryDirectory() as raw:
+                    tmp = Path(raw)
+                    root = _make_gufo_tree(
+                        tmp, runtime_libs=("libicuuc.so.74",), xrt=True
+                    )
+                    result, capture = _run_build(
+                        root, tmp, configuration=configuration
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rendered = capture.read_text(encoding="utf-8")
+                self.assertIn(str(root / "xrt"), rendered)
+                self.assertIn("/opt/xilinx/xrt", rendered)
+                self.assertIn("/etc/ld.so.conf.d/strixd-runner-gufo.conf", rendered)
+                self.assertNotIn("./build/gufo", rendered)
 
 
 if __name__ == "__main__":

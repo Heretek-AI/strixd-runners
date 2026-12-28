@@ -85,12 +85,13 @@ ghcr.io/heretek-ai/strixd-rocm-nightly-gfx1151 base). After an OCI build
 the image is smoke-checked in a container (ELF + ldd + gufo --help +
 gufo --version) and /opt/strixd/runners/gufo/bin/ plus
 /opt/strixd/runners/gufo/lib/gufo/ and the bundled private runtime
-libraries in /opt/strixd/runners/gufo/lib/runtime/ are copied out for
-packaging. The packaged tree holds gufo plus the runtime modules it
-dlopen's on first NPU/model use (lib/gufo/libgufo_npu_xrt.so for XRT,
-libloom_text_embed.so for Loom) and the exact non-system shared-library
-closure (ICU/libwebp/libopus etc.) from the build image: upstream has
-no Vulkan path, so there is no vulkan configuration.
+libraries in /opt/strixd/runners/gufo/lib/runtime/ plus the pinned XRT
+prefix in /opt/xilinx/xrt/ are copied out for packaging. The packaged
+tree holds gufo plus the runtime modules it dlopen's on first NPU/model
+use (lib/gufo/libgufo_npu_xrt.so for XRT, libloom_text_embed.so for
+Loom) and the exact non-system shared-library closure (ICU/libwebp/
+libopus etc.) from the build image: upstream has no Vulkan path, so
+there is no vulkan configuration.
 
 Options:
   --configuration <name>  rocm-gfx1151 (default) or rocm-gfx1151-npu
@@ -103,8 +104,8 @@ Options:
                           (OCI builds only)
   --rocm-image <ref>      full ROCm base image (OCI builds only)
   --bin-dir <dir>         prebuilt tree root holding bin/gufo,
-                          lib/gufo/*.so and lib/runtime/*.so*
-                          (--skip-oci packaging path)
+                          lib/gufo/*.so, lib/runtime/*.so* and
+                          xrt/{lib,share} (--skip-oci packaging path)
   --output-dir <dir>      Package output directory (default: dist/);
                           packages land in <dir>/rocm-gfx1151/
   --image <ref>           OCI repository (default: ghcr.io/heretek-ai/strixd-runner-gufo)
@@ -494,7 +495,9 @@ smoke_check_local() {
   [ -e "$dir/gufo" ] || die "gufo binary is required next to the tree: $dir/gufo"
   stage_root="$(cd -- "$dir/.." && pwd)"
   [ -d "$stage_root/lib/runtime" ] || die "bundled runtime library directory is required: $stage_root/lib/runtime"
-  lib_path="$stage_root/lib/runtime:$stage_root/lib/gufo:/opt/strixd/rocm/current/lib:/opt/strixd/rocm/current/lib64"
+  [ -e "$stage_root/xrt/lib/libxrt_coreutil.so.2" ] || die "XRT payload libxrt_coreutil.so.2 is required for configuration $CONFIGURATION: $stage_root/xrt/lib/libxrt_coreutil.so.2"
+  [ -e "$stage_root/xrt/lib/libxrt_driver_xdna.so.2" ] || die "XRT payload libxrt_driver_xdna.so.2 is required for configuration $CONFIGURATION: $stage_root/xrt/lib/libxrt_driver_xdna.so.2"
+  lib_path="$stage_root/lib/runtime:$stage_root/lib/gufo:$stage_root/xrt/lib:/opt/strixd/rocm/current/lib:/opt/strixd/rocm/current/lib64"
   check_elf_ldd "$dir/gufo" "$lib_path"
   if ! help_out="$(LD_LIBRARY_PATH="$lib_path" timeout 30 "$dir/gufo" --help 2>&1)"; then
     die "gufo --help failed: $dir/gufo ($help_out)"
@@ -632,7 +635,7 @@ if [ "$skip_oci" = false ]; then
 
   log "Smoke-checking $IMAGE:$IMAGE_TAG in a container ..."
   "$ENGINE" run --rm --entrypoint sh "$IMAGE:$IMAGE_TAG" -c \
-    'file /opt/strixd/runners/gufo/bin/gufo | grep -q ELF && { ldd /opt/strixd/runners/gufo/bin/gufo 2>&1 || ldd /opt/strixd/runners/gufo/bin/gufo 2>&1 | grep -q "not a dynamic executable"; } && ! ldd /opt/strixd/runners/gufo/bin/gufo 2>&1 | grep -q "not found" && file /opt/strixd/runners/gufo/lib/gufo/libgufo_npu_xrt.so | grep -q ELF && file /opt/strixd/runners/gufo/lib/gufo/libloom_text_embed.so | grep -q ELF && test -f /opt/xilinx/xrt/share/cmake/XRT/xrt-config.cmake && test -f /opt/xilinx/xrt/lib/libxrt_coreutil.so.2 && test -e /opt/xilinx/xrt/lib/libxrt_driver_xdna.so.2 && ! ldd /opt/strixd/runners/gufo/lib/gufo/libgufo_npu_xrt.so 2>&1 | grep -q "not found" && ! ldd /opt/xilinx/xrt/lib/libxrt_driver_xdna.so.2 2>&1 | grep -q "not found" && timeout 30 /opt/strixd/runners/gufo/bin/gufo --help && timeout 30 /opt/strixd/runners/gufo/bin/gufo --version'
+    'file /opt/strixd/runners/gufo/bin/gufo | grep -q ELF && { ldd /opt/strixd/runners/gufo/bin/gufo 2>&1 || ldd /opt/strixd/runners/gufo/bin/gufo 2>&1 | grep -q "not a dynamic executable"; } && ! ldd /opt/strixd/runners/gufo/bin/gufo 2>&1 | grep -q "not found" && file /opt/strixd/runners/gufo/lib/gufo/libgufo_npu_xrt.so | grep -q ELF && file /opt/strixd/runners/gufo/lib/gufo/libloom_text_embed.so | grep -q ELF && find /opt/strixd/runners/gufo/lib/runtime -maxdepth 1 -type f -name "*.so*" | grep -q . && test -f /opt/xilinx/xrt/share/cmake/XRT/xrt-config.cmake && test -f /opt/xilinx/xrt/lib/libxrt_coreutil.so.2 && test -e /opt/xilinx/xrt/lib/libxrt_driver_xdna.so.2 && ! ldd /opt/strixd/runners/gufo/lib/gufo/libgufo_npu_xrt.so 2>&1 | grep -q "not found" && ! ldd /opt/xilinx/xrt/lib/libxrt_driver_xdna.so.2 2>&1 | grep -q "not found" && timeout 30 /opt/strixd/runners/gufo/bin/gufo --help && timeout 30 /opt/strixd/runners/gufo/bin/gufo --version'
 
   if [ "$push" = true ]; then
     log "Pushing $IMAGE:$IMAGE_TAG ..."
@@ -640,7 +643,7 @@ if [ "$skip_oci" = false ]; then
   fi
 
   if [ "$skip_packages" = false ]; then
-    mkdir -p "$staging_bin" "$staging_root/lib/gufo" "$staging_root/lib/runtime"
+    mkdir -p "$staging_bin" "$staging_root/lib/gufo" "$staging_root/lib/runtime" "$staging_root/xrt"
     container_id="$("$ENGINE" create "$IMAGE:$IMAGE_TAG")"
     log "Copying /opt/strixd/runners/gufo/bin/ out of the built image ..."
     "$ENGINE" cp "$container_id:/opt/strixd/runners/gufo/bin/." "$staging_bin/"
@@ -648,16 +651,20 @@ if [ "$skip_oci" = false ]; then
     "$ENGINE" cp "$container_id:/opt/strixd/runners/gufo/lib/gufo/." "$staging_root/lib/gufo/"
     log "Copying /opt/strixd/runners/gufo/lib/runtime/ out of the built image ..."
     "$ENGINE" cp "$container_id:/opt/strixd/runners/gufo/lib/runtime/." "$staging_root/lib/runtime/"
+    log "Copying /opt/xilinx/xrt/ out of the built image ..."
+    "$ENGINE" cp "$container_id:/opt/xilinx/xrt/." "$staging_root/xrt/"
     "$ENGINE" rm -f "$container_id" >/dev/null
     container_id=""
     [ -x "$staging_bin/gufo" ] || die "staged gufo is missing or not executable: $staging_bin/gufo"
     [ -e "$staging_root/lib/gufo/libgufo_npu_xrt.so" ] || die "staged libgufo_npu_xrt.so is missing: $staging_root/lib/gufo/libgufo_npu_xrt.so"
     [ -e "$staging_root/lib/gufo/libloom_text_embed.so" ] || die "staged libloom_text_embed.so is missing: $staging_root/lib/gufo/libloom_text_embed.so"
     [ -n "$(find "$staging_root/lib/runtime" -maxdepth 1 -type f -name '*.so*' -print -quit)" ] || die "staged bundled runtime libraries are missing: $staging_root/lib/runtime"
+    [ -e "$staging_root/xrt/lib/libxrt_coreutil.so.2" ] || die "staged XRT libxrt_coreutil.so.2 is missing: $staging_root/xrt/lib/libxrt_coreutil.so.2"
+    [ -e "$staging_root/xrt/lib/libxrt_driver_xdna.so.2" ] || die "staged XRT libxrt_driver_xdna.so.2 is missing: $staging_root/xrt/lib/libxrt_driver_xdna.so.2"
   fi
 else
   # No OCI build: smoke-check and package a supplied prebuilt bin tree.
-  [ -n "$GUFO_BIN_DIR" ] || die "--skip-oci requires --bin-dir or GUFO_BIN_DIR (the engine root: bin/gufo, lib/gufo/*.so and lib/runtime/*.so*)"
+  [ -n "$GUFO_BIN_DIR" ] || die "--skip-oci requires --bin-dir or GUFO_BIN_DIR (the engine root: bin/gufo, lib/gufo/*.so, lib/runtime/*.so* and xrt/)"
   [ -d "$GUFO_BIN_DIR" ] || die "GUFO_BIN_DIR is not a directory: $GUFO_BIN_DIR"
   staging_root="$(cd -- "$GUFO_BIN_DIR" && pwd)"
   staging_bin="$staging_root/bin"
@@ -702,8 +709,12 @@ text, n3 = re.subn(r"""(?:"\./build/gufo/lib/gufo/"|'\./build/gufo/lib/gufo/'|\.
 text, n4 = re.subn(r"""(?:"\./build/gufo/lib/gufo"|'\./build/gufo/lib/gufo'|\./build/gufo/lib/gufo)(?=$|\s|,)""", lambda _m: quoted_lib_plain, text)
 text, n5 = re.subn(r"""(?:"\./build/gufo/lib/runtime/"|'\./build/gufo/lib/runtime/'|\./build/gufo/lib/runtime/)""", lambda _m: quoted_runtime, text)
 text, n6 = re.subn(r"""(?:"\./build/gufo/lib/runtime"|'\./build/gufo/lib/runtime'|\./build/gufo/lib/runtime)(?=$|\s|,)""", lambda _m: quoted_runtime_plain, text)
-if n1 + n2 == 0 or n3 + n4 == 0 or n5 + n6 == 0:
-    sys.stderr.write("ERROR: staging path placeholder ./build/gufo/bin, ./build/gufo/lib/gufo or ./build/gufo/lib/runtime not found in nfpm config\n")
+quoted_xrt = json.dumps(_staging_root + "/xrt/")
+quoted_xrt_plain = json.dumps(_staging_root + "/xrt")
+text, n8 = re.subn(r"""(?:"\./build/gufo/xrt/"|'\./build/gufo/xrt/'|\./build/gufo/xrt/)""", lambda _m: quoted_xrt, text)
+text, n9 = re.subn(r"""(?:"\./build/gufo/xrt"|'\./build/gufo/xrt'|\./build/gufo/xrt)(?=$|\s|,)""", lambda _m: quoted_xrt_plain, text)
+if n1 + n2 == 0 or n3 + n4 == 0 or n5 + n6 == 0 or n8 + n9 == 0:
+    sys.stderr.write("ERROR: staging path placeholder ./build/gufo/bin, ./build/gufo/lib/gufo, ./build/gufo/lib/runtime or ./build/gufo/xrt not found in nfpm config\n")
     sys.exit(1)
 text, n7 = re.subn(
     r"""(?:"\./runners/gufo/([^"]+)"|'\./runners/gufo/([^']+)'|\./runners/gufo/([^\s]+))""",
@@ -1063,6 +1074,9 @@ if "./build/gufo/lib/gufo" in text:
     sys.exit(1)
 if "./build/gufo/lib/runtime" in text:
     sys.stderr.write("ERROR: unrendered staging runtime path placeholder in nfpm config\n")
+    sys.exit(1)
+if "./build/gufo/xrt" in text:
+    sys.stderr.write("ERROR: unrendered staging XRT path placeholder in nfpm config\n")
     sys.exit(1)
 if "./build/gufo/bin" in text:
     sys.stderr.write("ERROR: unrendered staging path placeholder in nfpm config\n")

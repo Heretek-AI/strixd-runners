@@ -131,6 +131,7 @@ def check_tree(root: Path) -> list[str]:
     errors: list[str] = []
     binary = root / "bin" / "gufo"
     runtime_dir = root / "lib" / "runtime"
+    xrt_dir = root / "xrt"
     modules = (
         root / "lib" / "gufo" / "libgufo_npu_xrt.so",
         root / "lib" / "gufo" / "libloom_text_embed.so",
@@ -142,20 +143,28 @@ def check_tree(root: Path) -> list[str]:
     for module in modules:
         if not module.is_file():
             errors.append(f"gufo module is missing: {module}")
+    for name in ("libxrt_coreutil.so.2", "libxrt_driver_xdna.so.2"):
+        xrt_lib = xrt_dir / "lib" / name
+        if not xrt_lib.is_file():
+            errors.append(
+                f"XRT payload is missing required library: {xrt_lib} "
+                "(NPU module libgufo_npu_xrt.so needs libxrt_coreutil.so.2)"
+            )
     if errors:
         return errors
 
     library_paths = [
         str(runtime_dir),
         str(root / "lib" / "gufo"),
-        str(root / "xrt" / "lib"),
+        str(xrt_dir / "lib"),
         "/opt/strixd/rocm/current/lib",
         "/opt/strixd/rocm/current/lib64",
     ]
     env = dict(os.environ)
     env["LD_LIBRARY_PATH"] = ":".join(library_paths)
     runtime_real = runtime_dir.resolve()
-    for target in (binary,):
+    xrt_real = xrt_dir.resolve()
+    for target in (binary, *modules):
         try:
             dependencies = ldd_dependencies(target, env=env)
         except ValueError as exc:
@@ -174,9 +183,9 @@ def check_tree(root: Path) -> list[str]:
                 pass
             if resolved_path.is_relative_to(runtime_real):
                 continue
-            if str(resolved_path).startswith("/opt/strixd/rocm/"):
+            if resolved_path.is_relative_to(xrt_real):
                 continue
-            if resolved_path.is_relative_to((root / "xrt").resolve()):
+            if str(resolved_path).startswith("/opt/strixd/rocm/"):
                 continue
             errors.append(
                 f"unbundled runtime library for {target.name}: {soname} "

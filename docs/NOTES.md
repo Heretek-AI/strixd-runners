@@ -2009,3 +2009,30 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
   `libwebp.so.7` from `/opt/strixd/runners/gufo/lib/runtime/` and
   `gufo --version` exited 0. Full OCI build (XRT + gufo compile) was
   not run locally.
+
+## Packaging remediation 2026-12-28 — gufo native XRT/xdna payload (issue #243)
+
+- **Root cause:** the Dockerfile stage 1 built the pinned XRT +
+  amdxdna plugin into `/opt/xilinx/xrt` and copied it only into the
+  OCI image; `nfpm.yaml` packaged only `bin/` and `lib/gufo/`, so the
+  installed NPU module `libgufo_npu_xrt.so` could not resolve
+  `libxrt_coreutil.so.2` on native installs and no `ld.so` path existed
+  for the plugin.
+- **Fix:** `build.sh` now copies `/opt/xilinx/xrt/` out of the OCI
+  image into the staged tree (`xrt/`), validates
+  `libxrt_coreutil.so.2` and `libxrt_driver_xdna.so.2` (including the
+  `--skip-oci` supplied-tree path and both `rocm-gfx1151` and
+  `rocm-gfx1151-npu` configurations, failing closed on a missing
+  payload), and the renderer maps `./build/gufo/xrt/` to
+  `/opt/xilinx/xrt`. The package ships that prefix, ships
+  `/etc/ld.so.conf.d/strixd-runner-gufo.conf` listing both
+  `/opt/strixd/runners/gufo/lib/runtime` and `/opt/xilinx/xrt/lib`,
+  and runs `ldconfig` in its postinstall script. The OCI smoke check
+  also asserts the bundled runtime directory is non-empty.
+- **Verified locally (2026-12-28):** rendered `.deb`/`.rpm` contain
+  `/opt/xilinx/xrt/lib/{libxrt_coreutil.so.2,libxrt_driver_xdna.so.2}`,
+  the ld.so conf and postinstall; clean `ubuntu:26.04` install with the
+  ROCm base mounted resolved `libxrt_coreutil.so.2` from
+  `/opt/xilinx/xrt/lib/` for `libgufo_npu_xrt.so` (host-built stub XRT
+  libs) and `gufo --version` exited 0. Real XRT/amdxdna hardware NPU
+  compute was not run; full OCI build was not run locally.
