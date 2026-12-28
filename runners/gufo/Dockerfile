@@ -367,6 +367,8 @@ RUN set -eu; \
     timeout 30 /opt/strixd/runners/gufo/bin/gufo --version; \
     getent group strixd >/dev/null || groupadd --system strixd; \
     getent passwd strixd >/dev/null || useradd --system --no-create-home -g strixd -s /usr/sbin/nologin strixd; \
+    chgrp -R strixd /opt/strixd/runners/gufo/lib/runtime; \
+    chmod 0750 /opt/strixd/runners/gufo/lib/runtime; \
     if getent group render >/dev/null; then usermod -aG render strixd; fi; \
     if getent group video >/dev/null; then usermod -aG video strixd; fi; \
     rm -rf /src/gufo /opt/gufo "$HOME/.rustup" "$HOME/.cargo"

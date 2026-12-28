@@ -432,18 +432,18 @@ OUTPUT_DIR="$(cd -- "$OUTPUT_DIR" && pwd)"
 stage_launcher_assets() {
   local root="$1" bin="$1/bin" lib="$1/lib/project-maya" engine
   mkdir -p "$bin" "$lib"
-  [ -x "$bin/maya" ] || die "staged maya is missing or not executable: $bin/maya"
-  [ -x "$bin/maya-ds4" ] || die "staged maya-ds4 is missing or not executable: $bin/maya-ds4"
-  [ -x "$bin/maya-mm3" ] || die "staged maya-mm3 is missing or not executable: $bin/maya-mm3"
+  [[ -x "$bin/maya" ]] || die "staged maya is missing or not executable: $bin/maya"
+  [[ -x "$bin/maya-ds4" ]] || die "staged maya-ds4 is missing or not executable: $bin/maya-ds4"
+  [[ -x "$bin/maya-mm3" ]] || die "staged maya-mm3 is missing or not executable: $bin/maya-mm3"
   install -m 0755 "$DOCKERFILE_DIR/maya.sh" "$bin/maya.sh"
-  [ -x "$bin/maya.sh" ] || die "packaged maya.sh launcher is missing or not executable: $bin/maya.sh"
-  [ -f "$lib/maya.py" ] || die "shipped project-maya Python server tree is missing: $lib/maya.py"
-  [ -f "$lib/setup.py" ] || die "shipped project-maya Python server helper is missing: $lib/setup.py"
-  [ -f "$lib/VERSION" ] || die "shipped project-maya VERSION file is missing: $lib/VERSION"
-  [ -f "$lib/serve/server.py" ] || die "shipped project-maya serve/server.py is missing: $lib/serve/server.py"
-  [ -f "$lib/serve/frontend.py" ] || die "shipped project-maya serve/frontend.py is missing: $lib/serve/frontend.py"
-  [ -f "$lib/tools/maya_names.py" ] || die "shipped project-maya tools/maya_names.py is missing: $lib/tools/maya_names.py"
-  [ -f "$lib/tools/maya_quants.py" ] || die "shipped project-maya tools/maya_quants.py is missing: $lib/tools/maya_quants.py"
+  [[ -x "$bin/maya.sh" ]] || die "packaged maya.sh launcher is missing or not executable: $bin/maya.sh"
+  [[ -f "$lib/maya.py" ]] || die "shipped project-maya Python server tree is missing: $lib/maya.py"
+  [[ -f "$lib/setup.py" ]] || die "shipped project-maya Python server helper is missing: $lib/setup.py"
+  [[ -f "$lib/VERSION" ]] || die "shipped project-maya VERSION file is missing: $lib/VERSION"
+  [[ -f "$lib/serve/server.py" ]] || die "shipped project-maya serve/server.py is missing: $lib/serve/server.py"
+  [[ -f "$lib/serve/frontend.py" ]] || die "shipped project-maya serve/frontend.py is missing: $lib/serve/frontend.py"
+  [[ -f "$lib/tools/maya_names.py" ]] || die "shipped project-maya tools/maya_names.py is missing: $lib/tools/maya_names.py"
+  [[ -f "$lib/tools/maya_quants.py" ]] || die "shipped project-maya tools/maya_quants.py is missing: $lib/tools/maya_quants.py"
   rm -rf "$lib/build-hip" "$lib/build"
   mkdir -p "$lib/build-hip" "$lib/build"
   for engine in maya maya-ds4 maya-mm3; do
@@ -509,8 +509,8 @@ smoke_check_local() {
   fi
   log "maya.sh --help output:"
   printf '%s\n' "$launcher_out"
-  [ ! -e "$dir/.venv" ] || die "maya.sh must not create .venv in the packaged read-only bin dir: $dir/.venv"
-  [ -e "$lib/build-hip/maya" ] || die "compatibility engine symlink is missing: $lib/build-hip/maya"
+  [[ ! -e "$dir/.venv" ]] || die "maya.sh must not create .venv in the packaged read-only bin dir: $dir/.venv"
+  [[ -e "$lib/build-hip/maya" ]] || die "compatibility engine symlink is missing: $lib/build-hip/maya"
 }
 
 # --- OCI build (and staging the runner tree for packaging) ---
@@ -640,25 +640,25 @@ if [ "$skip_oci" = false ]; then
     "$ENGINE" rm -f "$container_id" >/dev/null
     container_id=""
     stage_launcher_assets "$staging_root"
-    [ -f "$staging_lib/maya.py" ] || die "staged maya.py is missing: $staging_lib/maya.py"
-    [ -f "$staging_lib/serve/server.py" ] || die "staged serve/server.py is missing: $staging_lib/serve/server.py"
+    [[ -f "$staging_lib/maya.py" ]] || die "staged maya.py is missing: $staging_lib/maya.py"
+    [[ -f "$staging_lib/serve/server.py" ]] || die "staged serve/server.py is missing: $staging_lib/serve/server.py"
   fi
 else
   # No OCI build: smoke-check and package a supplied prebuilt tree.
-  [ -n "$PROJECT_MAYA_BIN_DIR" ] || die "--skip-oci requires --bin-dir or PROJECT_MAYA_BIN_DIR (a tree root holding bin/ and lib/project-maya/)"
-  [ -d "$PROJECT_MAYA_BIN_DIR" ] || die "PROJECT_MAYA_BIN_DIR is not a directory: $PROJECT_MAYA_BIN_DIR"
+  [[ -n "$PROJECT_MAYA_BIN_DIR" ]] || die "--skip-oci requires --bin-dir or PROJECT_MAYA_BIN_DIR (a tree root holding bin/ and lib/project-maya/)"
+  [[ -d "$PROJECT_MAYA_BIN_DIR" ]] || die "PROJECT_MAYA_BIN_DIR is not a directory: $PROJECT_MAYA_BIN_DIR"
   supplied_root="$(cd -- "$PROJECT_MAYA_BIN_DIR" && pwd)"
-  if [ ! -e "$supplied_root/bin/maya" ] && [ -e "$supplied_root/maya" ]; then
+  if [[ ! -e "$supplied_root/bin/maya" ]] && [[ -e "$supplied_root/maya" ]]; then
     legacy_parent="$(cd -- "$supplied_root/.." && pwd)"
-    if [ -d "$legacy_parent/lib/project-maya" ]; then
+    if [[ -d "$legacy_parent/lib/project-maya" ]]; then
       supplied_root="$legacy_parent"
     fi
   fi
-  [ -e "$supplied_root/bin/maya" ] || die "--bin-dir must be the runner tree root holding bin/maya, bin/maya.sh and lib/project-maya/maya.py: $supplied_root"
+  [[ -e "$supplied_root/bin/maya" ]] || die "--bin-dir must be the runner tree root holding bin/maya, bin/maya.sh and lib/project-maya/maya.py: $supplied_root"
   staging_root="$workdir/project-maya"
   mkdir -p "$staging_root"
   cp -a "$supplied_root/bin" "$staging_root/bin"
-  if [ -d "$supplied_root/lib" ]; then
+  if [[ -d "$supplied_root/lib" ]]; then
     cp -a "$supplied_root/lib" "$staging_root/lib"
   fi
   log "Packaging supplied runner tree: $staging_root"

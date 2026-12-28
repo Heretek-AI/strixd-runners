@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -182,6 +184,35 @@ class GufoRuntimePackagingTest(unittest.TestCase):
                     )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("xrt", result.stderr.lower())
+
+    def test_bundle_uses_fail_closed_permissions(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            out = tmp / "runtime"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(GUFO_DIR / "runtime_libs.py"),
+                    "bundle",
+                    "--out-dir",
+                    str(out),
+                    "/usr/bin/sed",
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o750)
+            copied = list(out.iterdir())
+            self.assertTrue(copied)
+            for library in copied:
+                with self.subTest(library=library.name):
+                    mode = stat.S_IMODE(library.stat().st_mode)
+                    self.assertEqual(mode, 0o640)
+                    self.assertEqual(mode & 0o007, 0)
 
     def test_rendered_nfpm_ships_xrt_payload(self) -> None:
         for configuration in ("rocm-gfx1151", "rocm-gfx1151-npu"):

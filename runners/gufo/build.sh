@@ -466,12 +466,12 @@ check_elf_ldd() {
   *ELF*) log "ELF check: $file_out" ;;
   *) die "not an ELF executable: $bin ($file_out)" ;;
   esac
-  if [ -n "$lib_path" ]; then
+  if [[ -n "$lib_path" ]]; then
     ldd_out="$(LD_LIBRARY_PATH="$lib_path" timeout 30 ldd "$bin" 2>&1)" && _ldd_ok=true || _ldd_ok=false
   else
     ldd_out="$(timeout 30 ldd "$bin" 2>&1)" && _ldd_ok=true || _ldd_ok=false
   fi
-  if [ "$_ldd_ok" = true ]; then
+  if [[ "$_ldd_ok" = true ]]; then
     case "$ldd_out" in
     *"not found"*) die "ldd reports missing libraries for $bin" ;;
     *)
@@ -494,9 +494,9 @@ smoke_check_local() {
   command -v timeout >/dev/null 2>&1 || die "timeout is required but not found in PATH"
   [ -e "$dir/gufo" ] || die "gufo binary is required next to the tree: $dir/gufo"
   stage_root="$(cd -- "$dir/.." && pwd)"
-  [ -d "$stage_root/lib/runtime" ] || die "bundled runtime library directory is required: $stage_root/lib/runtime"
-  [ -e "$stage_root/xrt/lib/libxrt_coreutil.so.2" ] || die "XRT payload libxrt_coreutil.so.2 is required for configuration $CONFIGURATION: $stage_root/xrt/lib/libxrt_coreutil.so.2"
-  [ -e "$stage_root/xrt/lib/libxrt_driver_xdna.so.2" ] || die "XRT payload libxrt_driver_xdna.so.2 is required for configuration $CONFIGURATION: $stage_root/xrt/lib/libxrt_driver_xdna.so.2"
+  [[ -d "$stage_root/lib/runtime" ]] || die "bundled runtime library directory is required: $stage_root/lib/runtime"
+  [[ -e "$stage_root/xrt/lib/libxrt_coreutil.so.2" ]] || die "XRT payload libxrt_coreutil.so.2 is required for configuration $CONFIGURATION: $stage_root/xrt/lib/libxrt_coreutil.so.2"
+  [[ -e "$stage_root/xrt/lib/libxrt_driver_xdna.so.2" ]] || die "XRT payload libxrt_driver_xdna.so.2 is required for configuration $CONFIGURATION: $stage_root/xrt/lib/libxrt_driver_xdna.so.2"
   lib_path="$stage_root/lib/runtime:$stage_root/lib/gufo:$stage_root/xrt/lib:/opt/strixd/rocm/current/lib:/opt/strixd/rocm/current/lib64"
   check_elf_ldd "$dir/gufo" "$lib_path"
   if ! help_out="$(LD_LIBRARY_PATH="$lib_path" timeout 30 "$dir/gufo" --help 2>&1)"; then
@@ -518,9 +518,9 @@ smoke_check_local() {
   # both ship in the packaged tree next to gufo and are required,
   # checked ELF-only here (the OCI smoke check resolves them against
   # the baked /opt/xilinx/xrt prefix).
-  [ -e "$stage_root/lib/gufo/libgufo_npu_xrt.so" ] || die "libgufo_npu_xrt.so sibling module is required next to gufo: $stage_root/lib/gufo/libgufo_npu_xrt.so"
+  [[ -e "$stage_root/lib/gufo/libgufo_npu_xrt.so" ]] || die "libgufo_npu_xrt.so sibling module is required next to gufo: $stage_root/lib/gufo/libgufo_npu_xrt.so"
   check_elf_only "$stage_root/lib/gufo/libgufo_npu_xrt.so"
-  [ -e "$stage_root/lib/gufo/libloom_text_embed.so" ] || die "libloom_text_embed.so sibling module is required next to gufo: $stage_root/lib/gufo/libloom_text_embed.so"
+  [[ -e "$stage_root/lib/gufo/libloom_text_embed.so" ]] || die "libloom_text_embed.so sibling module is required next to gufo: $stage_root/lib/gufo/libloom_text_embed.so"
   check_elf_only "$stage_root/lib/gufo/libloom_text_embed.so"
 }
 
@@ -655,16 +655,16 @@ if [ "$skip_oci" = false ]; then
     "$ENGINE" cp "$container_id:/opt/xilinx/xrt/." "$staging_root/xrt/"
     "$ENGINE" rm -f "$container_id" >/dev/null
     container_id=""
-    [ -x "$staging_bin/gufo" ] || die "staged gufo is missing or not executable: $staging_bin/gufo"
-    [ -e "$staging_root/lib/gufo/libgufo_npu_xrt.so" ] || die "staged libgufo_npu_xrt.so is missing: $staging_root/lib/gufo/libgufo_npu_xrt.so"
-    [ -e "$staging_root/lib/gufo/libloom_text_embed.so" ] || die "staged libloom_text_embed.so is missing: $staging_root/lib/gufo/libloom_text_embed.so"
-    [ -n "$(find "$staging_root/lib/runtime" -maxdepth 1 -type f -name '*.so*' -print -quit)" ] || die "staged bundled runtime libraries are missing: $staging_root/lib/runtime"
-    [ -e "$staging_root/xrt/lib/libxrt_coreutil.so.2" ] || die "staged XRT libxrt_coreutil.so.2 is missing: $staging_root/xrt/lib/libxrt_coreutil.so.2"
-    [ -e "$staging_root/xrt/lib/libxrt_driver_xdna.so.2" ] || die "staged XRT libxrt_driver_xdna.so.2 is missing: $staging_root/xrt/lib/libxrt_driver_xdna.so.2"
+    [[ -x "$staging_bin/gufo" ]] || die "staged gufo is missing or not executable: $staging_bin/gufo"
+    [[ -e "$staging_root/lib/gufo/libgufo_npu_xrt.so" ]] || die "staged libgufo_npu_xrt.so is missing: $staging_root/lib/gufo/libgufo_npu_xrt.so"
+    [[ -e "$staging_root/lib/gufo/libloom_text_embed.so" ]] || die "staged libloom_text_embed.so is missing: $staging_root/lib/gufo/libloom_text_embed.so"
+    [[ -n "$(find "$staging_root/lib/runtime" -maxdepth 1 -type f -name '*.so*' -print -quit)" ]] || die "staged bundled runtime libraries are missing: $staging_root/lib/runtime"
+    [[ -e "$staging_root/xrt/lib/libxrt_coreutil.so.2" ]] || die "staged XRT libxrt_coreutil.so.2 is missing: $staging_root/xrt/lib/libxrt_coreutil.so.2"
+    [[ -e "$staging_root/xrt/lib/libxrt_driver_xdna.so.2" ]] || die "staged XRT libxrt_driver_xdna.so.2 is missing: $staging_root/xrt/lib/libxrt_driver_xdna.so.2"
   fi
 else
   # No OCI build: smoke-check and package a supplied prebuilt bin tree.
-  [ -n "$GUFO_BIN_DIR" ] || die "--skip-oci requires --bin-dir or GUFO_BIN_DIR (the engine root: bin/gufo, lib/gufo/*.so, lib/runtime/*.so* and xrt/)"
+  [[ -n "$GUFO_BIN_DIR" ]] || die "--skip-oci requires --bin-dir or GUFO_BIN_DIR (the engine root: bin/gufo, lib/gufo/*.so, lib/runtime/*.so* and xrt/)"
   [ -d "$GUFO_BIN_DIR" ] || die "GUFO_BIN_DIR is not a directory: $GUFO_BIN_DIR"
   staging_root="$(cd -- "$GUFO_BIN_DIR" && pwd)"
   staging_bin="$staging_root/bin"

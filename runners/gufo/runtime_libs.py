@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bundle and validate gufo's private runtime shared-library closure.
 
-The OCI build image is Ubuntu 24.04; natives packages must also run on
+The OCI build image is Ubuntu 24.04; native packages must also run on
 hosts with different library ABIs (e.g. Ubuntu 26.04 with ICU 78 while
 gufo links ICU 74). Every non-system, non-ROCm/XRT shared library that
 ``gufo`` (and the dlopen'd modules) resolves in the build image is
@@ -50,6 +50,11 @@ EXTERNAL_PREFIXES = (
     "/opt/xilinx/",
     "/opt/strixd/runners/",
 )
+XRT_REQUIRED_LIBS = ("libxrt_coreutil.so.2", "libxrt_driver_xdna.so.2")
+# Bundled libraries live under the Runner's private directory: owner/group
+# read (+ directory search) only, never world-readable.
+FILE_MODE = 0o640
+DIR_MODE = 0o750
 
 
 def fail(message: str) -> "SystemExit":
@@ -94,65 +99,90 @@ def _is_external(path: Path) -> bool:
     return any(text.startswith(prefix) for prefix in EXTERNAL_PREFIXES)
 
 
+def _is_packaged_soname(soname: str) -> bool:
+    return soname in SYSTEM_SONAMES or soname in PACKAGE_DEP_SONAMES
+
+
+def _validate_soname(soname: str) -> None:
+    if "/" in soname or soname in ("", ".", ".."):
+        raise ValueError(f"invalid shared library name: {soname!r}")
+
+
+def _copy_library(
+    source: Path, soname: str, out_dir: Path, copied: dict[str, str]
+) -> None:
+    previous = copied.get(soname)
+    if previous is not None:
+        if previous != str(source):
+            raise ValueError(f"ambiguous {soname}: {previous} and {source}")
+        return
+    destination = out_dir / soname
+    shutil.copyfile(source, destination)
+    os.chmod(destination, FILE_MODE)
+    copied[soname] = str(source)
+
+
+def _bundle_dependency(
+    binary: Path,
+    soname: str,
+    resolved: str | None,
+    out_dir: Path,
+    copied: dict[str, str],
+) -> None:
+    if resolved is None:
+        raise ValueError(f"unresolved shared library for {binary}: {soname}")
+    source = Path(resolved).resolve()
+    if _is_external(source):
+        return
+    _validate_soname(soname)
+    if not source.is_file():
+        raise ValueError(f"resolved library is not a file: {source}")
+    _copy_library(source, soname, out_dir, copied)
+
+
 def bundle(binaries: list[Path], out_dir: Path) -> list[str]:
     if not binaries:
         raise ValueError("bundle requires at least one binary")
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
+    os.chmod(out_dir, DIR_MODE)
     copied: dict[str, str] = {}
     for binary in binaries:
         if not binary.is_file():
             raise ValueError(f"binary not found: {binary}")
         for soname, resolved in ldd_dependencies(binary):
-            if soname in SYSTEM_SONAMES or soname in PACKAGE_DEP_SONAMES:
+            if _is_packaged_soname(soname):
                 continue
-            if resolved is None:
-                raise ValueError(f"unresolved shared library for {binary}: {soname}")
-            source = Path(resolved).resolve()
-            if _is_external(source):
-                continue
-            if "/" in soname or soname in ("", ".", ".."):
-                raise ValueError(f"invalid shared library name: {soname!r}")
-            if not source.is_file():
-                raise ValueError(f"resolved library is not a file: {source}")
-            destination = out_dir / soname
-            previous = copied.get(soname)
-            if previous is not None and previous != str(source):
-                raise ValueError(
-                    f"ambiguous {soname}: {previous} and {source}"
-                )
-            if previous is None:
-                shutil.copyfile(source, destination)
-                os.chmod(destination, 0o644)
-                copied[soname] = str(source)
+            _bundle_dependency(binary, soname, resolved, out_dir, copied)
     return sorted(copied)
 
 
-def check_tree(root: Path) -> list[str]:
-    errors: list[str] = []
-    binary = root / "bin" / "gufo"
-    runtime_dir = root / "lib" / "runtime"
-    xrt_dir = root / "xrt"
-    modules = (
-        root / "lib" / "gufo" / "libgufo_npu_xrt.so",
-        root / "lib" / "gufo" / "libloom_text_embed.so",
-    )
+def _layout_errors(
+    binary: Path,
+    runtime_dir: Path,
+    xrt_dir: Path,
+    modules: tuple[Path, ...],
+) -> list[str]:
     if not binary.is_file():
         return [f"gufo binary is missing: {binary}"]
+    errors: list[str] = []
     if not runtime_dir.is_dir():
         errors.append(f"bundled runtime library directory is missing: {runtime_dir}")
-    for module in modules:
-        if not module.is_file():
-            errors.append(f"gufo module is missing: {module}")
-    for name in ("libxrt_coreutil.so.2", "libxrt_driver_xdna.so.2"):
+    errors.extend(
+        f"gufo module is missing: {module}"
+        for module in modules
+        if not module.is_file()
+    )
+    for name in XRT_REQUIRED_LIBS:
         xrt_lib = xrt_dir / "lib" / name
         if not xrt_lib.is_file():
             errors.append(
                 f"XRT payload is missing required library: {xrt_lib} "
                 "(NPU module libgufo_npu_xrt.so needs libxrt_coreutil.so.2)"
             )
-    if errors:
-        return errors
+    return errors
 
+
+def _library_env(root: Path, runtime_dir: Path, xrt_dir: Path) -> dict[str, str]:
     library_paths = [
         str(runtime_dir),
         str(root / "lib" / "gufo"),
@@ -162,35 +192,78 @@ def check_tree(root: Path) -> list[str]:
     ]
     env = dict(os.environ)
     env["LD_LIBRARY_PATH"] = ":".join(library_paths)
+    return env
+
+
+def _resolve_path(raw: str) -> Path:
+    path = Path(raw)
+    try:
+        return path.resolve()
+    except OSError:
+        return path
+
+
+def _is_allowed_resolved(path: Path, runtime_real: Path, xrt_real: Path) -> bool:
+    if path.is_relative_to(runtime_real):
+        return True
+    if path.is_relative_to(xrt_real):
+        return True
+    return str(path).startswith("/opt/strixd/rocm/")
+
+
+def _dependency_error(
+    target_name: str,
+    soname: str,
+    resolved: str | None,
+    runtime_real: Path,
+    xrt_real: Path,
+) -> str | None:
+    if _is_packaged_soname(soname):
+        return None
+    if resolved is None:
+        return f"missing shared library for {target_name}: {soname}"
+    resolved_path = _resolve_path(resolved)
+    if _is_allowed_resolved(resolved_path, runtime_real, xrt_real):
+        return None
+    return (
+        f"unbundled runtime library for {target_name}: {soname} "
+        f"(resolved from {resolved_path})"
+    )
+
+
+def _target_errors(
+    target: Path, env: dict[str, str], runtime_real: Path, xrt_real: Path
+) -> list[str]:
+    try:
+        dependencies = ldd_dependencies(target, env=env)
+    except ValueError as exc:
+        return [str(exc)]
+    errors: list[str] = []
+    for soname, resolved in dependencies:
+        error = _dependency_error(
+            target.name, soname, resolved, runtime_real, xrt_real
+        )
+        if error is not None:
+            errors.append(error)
+    return errors
+
+
+def check_tree(root: Path) -> list[str]:
+    binary = root / "bin" / "gufo"
+    runtime_dir = root / "lib" / "runtime"
+    xrt_dir = root / "xrt"
+    modules = (
+        root / "lib" / "gufo" / "libgufo_npu_xrt.so",
+        root / "lib" / "gufo" / "libloom_text_embed.so",
+    )
+    errors = _layout_errors(binary, runtime_dir, xrt_dir, modules)
+    if errors:
+        return errors
+    env = _library_env(root, runtime_dir, xrt_dir)
     runtime_real = runtime_dir.resolve()
     xrt_real = xrt_dir.resolve()
     for target in (binary, *modules):
-        try:
-            dependencies = ldd_dependencies(target, env=env)
-        except ValueError as exc:
-            errors.append(str(exc))
-            continue
-        for soname, resolved in dependencies:
-            if soname in SYSTEM_SONAMES or soname in PACKAGE_DEP_SONAMES:
-                continue
-            if resolved is None:
-                errors.append(f"missing shared library for {target.name}: {soname}")
-                continue
-            resolved_path = Path(resolved)
-            try:
-                resolved_path = resolved_path.resolve()
-            except OSError:
-                pass
-            if resolved_path.is_relative_to(runtime_real):
-                continue
-            if resolved_path.is_relative_to(xrt_real):
-                continue
-            if str(resolved_path).startswith("/opt/strixd/rocm/"):
-                continue
-            errors.append(
-                f"unbundled runtime library for {target.name}: {soname} "
-                f"(resolved from {resolved_path})"
-            )
+        errors.extend(_target_errors(target, env, runtime_real, xrt_real))
     return errors
 
 
