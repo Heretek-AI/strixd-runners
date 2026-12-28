@@ -710,7 +710,24 @@ def _write_tar_links(out: Path, links: dict[str, tarfile.TarInfo]) -> int:
             raise VerifyError(f"archive symlink target escapes destination: {name!r}")
         _ensure_new_link_dest(dest, name)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        os.symlink(linkname, resolved_dest)
+        # Re-check both operands at the write sink with abspath/commonpath
+        # containment so archive entry names can never escape `out`.
+        root_abs = os.path.abspath(str(root))
+        dest_abs = os.path.abspath(str(resolved_dest))
+        if os.path.commonpath((root_abs, dest_abs)) != root_abs or dest_abs == root_abs:
+            raise VerifyError(f"archive symlink destination escapes root: {name!r}")
+        link_parts = linkname.split("/")
+        if (
+            linkname.startswith("/")
+            or "\\" in linkname
+            or "\x00" in linkname
+            or any(part in ("", ".", "..") for part in link_parts)
+        ):
+            raise VerifyError(f"unsafe archive symlink target: {name!r}")
+        target_abs = os.path.abspath(str(dest.parent / linkname))
+        if os.path.commonpath((root_abs, target_abs)) != root_abs:
+            raise VerifyError(f"archive symlink target escapes root: {name!r}")
+        os.symlink(linkname, dest_abs)
     for name in sorted(links):
         _verify_archive_link(root, name)
     return len(links)
