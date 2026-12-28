@@ -83,11 +83,12 @@ stable)
   ;;
 esac
 
-if [[ -r /etc/os-release ]]; then
-  # shellcheck disable=SC1091
-  . /etc/os-release
+OS_RELEASE_FILE="${STRIXD_OS_RELEASE_FILE:-/etc/os-release}"
+if [[ -r "$OS_RELEASE_FILE" ]]; then
+  # shellcheck disable=SC1090,SC1091
+  . "$OS_RELEASE_FILE"
 else
-  die "cannot read /etc/os-release; Debian or Ubuntu is required"
+  die "cannot read ${OS_RELEASE_FILE}; Debian or Ubuntu is required"
 fi
 case " ${ID:-} " in
 *" debian "* | *" ubuntu "*) ;;

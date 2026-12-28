@@ -218,6 +218,66 @@ class UpdateRunnersJsonTest(unittest.TestCase):
     def test_promote_from_null_nightly_fails(self) -> None:
         self.assert_fails(["--id", RUNNER_ID, "--channel", "verified"], manifest())
 
+    def run_updater_with_injected_failure(
+        self, patch_source: str, manifest_obj: dict
+    ) -> tuple[subprocess.CompletedProcess, str, str, list[str]]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        target = root / "runners.json"
+        original = json.dumps(manifest_obj)
+        target.write_text(original, encoding="utf-8")
+        inject_dir = root / "inject"
+        inject_dir.mkdir()
+        (inject_dir / "sitecustomize.py").write_text(patch_source, encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k not in _ENV_FALLBACKS}
+        env["PYTHONPATH"] = str(inject_dir)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--file", "runners.json", *self.explicit_args()],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        after = target.read_text(encoding="utf-8")
+        leftovers = [
+            p.name for p in root.iterdir() if p.name.startswith(".runners-json.")
+        ]
+        return result, original, after, leftovers
+
+    def test_atomic_write_replace_failure_preserves_original_and_cleans_temp(self) -> None:
+        patch = (
+            "import os\n"
+            "def _boom(src, dst):\n"
+            "    raise OSError('injected os.replace failure')\n"
+            "os.replace = _boom\n"
+        )
+        result, original, after, leftovers = self.run_updater_with_injected_failure(
+            patch, manifest()
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("injected os.replace failure", result.stderr)
+        self.assertEqual(after, original)
+        self.assertEqual(leftovers, [])
+
+    def test_atomic_write_fsync_failure_preserves_original_and_cleans_temp(self) -> None:
+        patch = (
+            "import os\n"
+            "def _boom(fd):\n"
+            "    raise OSError('injected os.fsync failure')\n"
+            "os.fsync = _boom\n"
+        )
+        result, original, after, leftovers = self.run_updater_with_injected_failure(
+            patch, manifest()
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("injected os.fsync failure", result.stderr)
+        self.assertEqual(after, original)
+        self.assertEqual(leftovers, [])
+
     def test_unknown_id_fails(self) -> None:
         args = self.explicit_args()
         args[args.index(RUNNER_ID)] = "nope-rocm-gfx1151"

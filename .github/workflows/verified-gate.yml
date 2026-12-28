@@ -1,0 +1,154 @@
+name: Verified gate
+
+# Trusted verified-gate attestation workflow (issue #244).
+# Dispatched on main and runs on the self-hosted Strix Halo hardware
+# runner. It executes scripts/run-verified-gate.py against the live
+# local gateway route, which checks KFD hardware presence and runs a
+# real chat completion + correctness probe for the runner's current
+# nightly entry. The resulting strixd.verified-gate.v1 report is signed
+# keyless with cosign (pinned workflow identity) and uploaded as the
+# `verified-gate-<runner_id>` artifact consumed by promote-verified.yml.
+# Promote-verified never downloads arbitrary URL evidence.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_id:
+        description: "Runner id (or rocm_base) to gate"
+        type: string
+        required: true
+      route:
+        description: "Live strixd route alias to exercise on the Strix Halo host"
+        type: string
+        required: true
+      api_url:
+        description: "Loopback strixd gateway URL on the hardware host"
+        type: string
+        required: false
+        default: "http://127.0.0.1:8080"
+      lane:
+        description: "Gate lane label recorded in the report"
+        type: string
+        required: false
+        default: "stx-halo"
+      device:
+        description: "Optional expected device (must match KFD topology; empty = auto-detect)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verified-gate
+  cancel-in-progress: false
+
+jobs:
+  verified-gate:
+    name: Run verified hardware gate
+    # Labels are declared in .github/actionlint.yaml (self-hosted Strix Halo runner).
+    runs-on: [self-hosted, stx-halo, rocm, gfx1151]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write  # cosign keyless signing of the gate report
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Require main-branch dispatch
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            echo "ERROR: verified-gate must be dispatched on refs/heads/main (got ${GITHUB_REF:-none})" >&2
+            exit 1
+          fi
+
+      - name: Install cosign 3.1.7 (SHA-256 verified)
+        env:
+          COSIGN_VERSION: "3.1.7"
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64)
+              asset="cosign-linux-amd64"
+              sum="51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe"
+              ;;
+            aarch64 | arm64)
+              asset="cosign-linux-arm64"
+              sum="c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977"
+              ;;
+            *)
+              echo "ERROR: unsupported architecture: $arch" >&2
+              exit 1
+              ;;
+          esac
+          url="https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/${asset}"
+          tmp="$(mktemp -d)"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 \
+            -o "$tmp/cosign" "$url"
+          printf '%s  %s\n' "$sum" "$tmp/cosign" | sha256sum -c -
+          sudo install -m 0755 "$tmp/cosign" /usr/local/bin/cosign
+          cosign version >/dev/null && echo "cosign ${COSIGN_VERSION} installed"
+
+      - name: Run verified hardware gate
+        env:
+          RUNNER_ID: ${{ inputs.runner_id }}
+          GATE_ROUTE: ${{ inputs.route }}
+          GATE_API_URL: ${{ inputs.api_url }}
+          GATE_LANE: ${{ inputs.lane }}
+          GATE_DEVICE: ${{ inputs.device }}
+          GATE_TOKEN: ${{ secrets.STRIXD_GATE_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "$RUNNER_ID" in
+            '' | *[!A-Za-z0-9._-]*)
+              echo "ERROR: invalid runner_id" >&2
+              exit 1
+              ;;
+          esac
+          out_dir="$RUNNER_TEMP/verified-gate"
+          rm -rf "$out_dir"
+          mkdir -p "$out_dir"
+          args=(
+            --runner-id "$RUNNER_ID"
+            --route "$GATE_ROUTE"
+            --api "$GATE_API_URL"
+            --lane "$GATE_LANE"
+            --runners-json runners.json
+            --out "$out_dir/gate-report.json"
+          )
+          if [ -n "${GATE_DEVICE:-}" ]; then
+            args+=(--device "$GATE_DEVICE")
+          fi
+          if [ -n "${GATE_TOKEN:-}" ]; then
+            args+=(--token-env GATE_TOKEN)
+          fi
+          python3 scripts/run-verified-gate.py "${args[@]}"
+
+      - name: Sign gate report (keyless, pinned identity)
+        run: |
+          set -euo pipefail
+          out_dir="$RUNNER_TEMP/verified-gate"
+          cosign sign-blob --yes \
+            --bundle "$out_dir/gate-report.json.bundle" \
+            "$out_dir/gate-report.json"
+          cosign verify-blob \
+            --bundle "$out_dir/gate-report.json.bundle" \
+            --certificate-identity-regexp '^https://github[.]com/Heretek-AI/strixd-runners/[.]github/workflows/verified-gate[.]yml@refs/heads/main$' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$out_dir/gate-report.json"
+
+      - name: Upload signed gate report artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-gate-${{ inputs.runner_id }}
+          path: |
+            ${{ runner.temp }}/verified-gate/gate-report.json
+            ${{ runner.temp }}/verified-gate/gate-report.json.bundle
+          if-no-files-found: error
+          retention-days: 7

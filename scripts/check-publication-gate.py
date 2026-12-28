@@ -38,6 +38,14 @@ import re
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from verified_provenance import (  # noqa: E402
+    ProvenanceError,
+    has_populated_verified,
+    verify_catalog_bundle,
+)
+
 EXPECTED_SCHEMA = "strixd.runners.v1"
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 BUILD_RE = re.compile(r"(?<![A-Za-z0-9])b(\d+)(?![A-Za-z0-9])")
@@ -217,7 +225,13 @@ def _targets(manifest: dict) -> list[tuple[str, dict]]:
     return targets
 
 
-def check(manifest: dict, *, require_populated: bool) -> list[str]:
+def check(
+    manifest: dict,
+    *,
+    require_populated: bool,
+    manifest_path: Path | None = None,
+    root: Path | None = None,
+) -> list[str]:
     errors: list[str] = []
     if manifest.get("schema") != EXPECTED_SCHEMA:
         errors.append(f"schema must be {EXPECTED_SCHEMA!r}")
@@ -232,6 +246,19 @@ def check(manifest: dict, *, require_populated: bool) -> list[str]:
         errors.extend(_floor_errors(where, entry))
         errors.extend(_verified_equality(where, entry))
     errors.extend(_completeness(targets, require_populated))
+    if has_populated_verified(manifest):
+        if manifest_path is None:
+            errors.append(
+                "verified channel is populated but manifest path is unavailable "
+                "for signed catalog provenance verification"
+            )
+        else:
+            try:
+                verify_catalog_bundle(
+                    manifest_path, root=(root if root is not None else Path.cwd())
+                )
+            except ProvenanceError as exc:
+                errors.append(str(exc))
     return errors
 
 
@@ -282,7 +309,12 @@ def main(argv: list[str] | None = None) -> int:
             f"refusing to access a path outside the working directory: {args.runners_json}"
         )
     manifest = _load_manifest(path)
-    errors = check(manifest, require_populated=args.require_populated)
+    errors = check(
+        manifest,
+        require_populated=args.require_populated,
+        manifest_path=path,
+        root=Path.cwd(),
+    )
     if errors:
         for message in errors:
             print(f"ERROR: {message}", file=sys.stderr)
