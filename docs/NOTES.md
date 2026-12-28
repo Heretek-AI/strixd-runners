@@ -1979,3 +1979,33 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
   and `--served-model-name`/readiness/flags adapter; do not adopt
   `--multi-model` as default; `NpuDeviceLock` is per-process only so
   strixd must own cross-process NPU exclusivity.
+
+## Packaging remediation 2026-12-28 — gufo bundled runtime libs (issue #242)
+
+- **Root cause:** the native `.deb`/`.rpm` declared only
+  `libgomp1`/`libgomp` and `ffmpeg`, while the Ubuntu 24.04-built
+  `gufo` binary `NEEDED` `libicuuc.so.74`, `libicui18n.so.74`,
+  `libwebp.so.7` and `libopus.so.0` (plus their closure, e.g.
+  `libicudata.so.74`, `libsharpyuv.so.0`). On Ubuntu 26.04 (ICU 78)
+  the installed runner failed at load time with exit 127.
+- **Fix:** `runners/gufo/runtime_libs.py bundle` (run in Dockerfile
+  final stage) copies the non-system, non-ROCm/XRT `ldd` closure of
+  `bin/gufo`, `lib/gufo/*.so` and the XRT libs into
+  `/opt/strixd/runners/gufo/lib/runtime`. The package ships that
+  private directory, `/etc/ld.so.conf.d/strixd-runner-gufo.conf` and a
+  postinstall `ldconfig`; it keeps the declared `libgomp1`/`libgomp`
+  and `ffmpeg` runtime deps and does not pin a versioned ICU package
+  (unavailable across Ubuntu 24.04/26.04). `build.sh --skip-oci`
+  validates the supplied tree with `runtime_libs.py check` and fails
+  closed on unbundled/private-path dependencies; the OCI staging copies
+  `/opt/strixd/runners/gufo/lib/runtime/` as well as `bin/` and
+  `lib/gufo/`.
+- **Verified locally (2026-12-28):** packaged a supplied tree from the
+  host-installed `gufo 0.45.0` plus Ubuntu 24.04 ICU 74/webp/opus
+  libraries with nfpm 2.49.2 (`.deb` 240 MB, `.rpm` 242 MB); extracted
+  in a clean `ubuntu:26.04` container with the ROCm base bind-mounted,
+  postinstall `ldconfig` made `ldd /opt/strixd/runners/gufo/bin/gufo`
+  resolve `libicuuc.so.74`, `libicui18n.so.74`, `libopus.so.0` and
+  `libwebp.so.7` from `/opt/strixd/runners/gufo/lib/runtime/` and
+  `gufo --version` exited 0. Full OCI build (XRT + gufo compile) was
+  not run locally.

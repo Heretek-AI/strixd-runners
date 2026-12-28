@@ -84,11 +84,13 @@ for the rocm-gfx1151 configuration (HIP, layered on the
 ghcr.io/heretek-ai/strixd-rocm-nightly-gfx1151 base). After an OCI build
 the image is smoke-checked in a container (ELF + ldd + gufo --help +
 gufo --version) and /opt/strixd/runners/gufo/bin/ plus
-/opt/strixd/runners/gufo/lib/gufo/ are copied out for packaging.
-The packaged tree holds gufo plus the runtime modules it
+/opt/strixd/runners/gufo/lib/gufo/ and the bundled private runtime
+libraries in /opt/strixd/runners/gufo/lib/runtime/ are copied out for
+packaging. The packaged tree holds gufo plus the runtime modules it
 dlopen's on first NPU/model use (lib/gufo/libgufo_npu_xrt.so for XRT,
-libloom_text_embed.so for Loom): upstream has no Vulkan path, so
-there is no vulkan configuration.
+libloom_text_embed.so for Loom) and the exact non-system shared-library
+closure (ICU/libwebp/libopus etc.) from the build image: upstream has
+no Vulkan path, so there is no vulkan configuration.
 
 Options:
   --configuration <name>  rocm-gfx1151 (default) or rocm-gfx1151-npu
@@ -100,8 +102,9 @@ Options:
   --rocm-version <v>      ROCm version selecting the base image tag
                           (OCI builds only)
   --rocm-image <ref>      full ROCm base image (OCI builds only)
-  --bin-dir <dir>         prebuilt tree root holding bin/gufo plus
-                          lib/gufo/*.so (--skip-oci packaging path)
+  --bin-dir <dir>         prebuilt tree root holding bin/gufo,
+                          lib/gufo/*.so and lib/runtime/*.so*
+                          (--skip-oci packaging path)
   --output-dir <dir>      Package output directory (default: dist/);
                           packages land in <dir>/rocm-gfx1151/
   --image <ref>           OCI repository (default: ghcr.io/heretek-ai/strixd-runner-gufo)
@@ -454,7 +457,7 @@ check_elf_only() {
 }
 
 check_elf_ldd() {
-  local bin="$1" file_out ldd_out label
+  local bin="$1" lib_path="${2:-}" file_out ldd_out label
   label="$(basename -- "$bin")"
   [ -x "$bin" ] || die "$label is not executable: $bin"
   file_out="$(file "$bin")"
@@ -462,7 +465,12 @@ check_elf_ldd() {
   *ELF*) log "ELF check: $file_out" ;;
   *) die "not an ELF executable: $bin ($file_out)" ;;
   esac
-  if ldd_out="$(timeout 30 ldd "$bin" 2>&1)"; then
+  if [ -n "$lib_path" ]; then
+    ldd_out="$(LD_LIBRARY_PATH="$lib_path" timeout 30 ldd "$bin" 2>&1)" && _ldd_ok=true || _ldd_ok=false
+  else
+    ldd_out="$(timeout 30 ldd "$bin" 2>&1)" && _ldd_ok=true || _ldd_ok=false
+  fi
+  if [ "$_ldd_ok" = true ]; then
     case "$ldd_out" in
     *"not found"*) die "ldd reports missing libraries for $bin" ;;
     *)
@@ -479,38 +487,44 @@ check_elf_ldd() {
 }
 
 smoke_check_local() {
-  local dir="$1" help_out version_out
+  local dir="$1" stage_root lib_path help_out version_out
   command -v file >/dev/null 2>&1 || die "file is required but not found in PATH"
   command -v ldd >/dev/null 2>&1 || die "ldd is required but not found in PATH"
   command -v timeout >/dev/null 2>&1 || die "timeout is required but not found in PATH"
   [ -e "$dir/gufo" ] || die "gufo binary is required next to the tree: $dir/gufo"
-  check_elf_ldd "$dir/gufo"
-  if ! help_out="$(timeout 30 "$dir/gufo" --help 2>&1)"; then
+  stage_root="$(cd -- "$dir/.." && pwd)"
+  [ -d "$stage_root/lib/runtime" ] || die "bundled runtime library directory is required: $stage_root/lib/runtime"
+  lib_path="$stage_root/lib/runtime:$stage_root/lib/gufo:/opt/strixd/rocm/current/lib:/opt/strixd/rocm/current/lib64"
+  check_elf_ldd "$dir/gufo" "$lib_path"
+  if ! help_out="$(LD_LIBRARY_PATH="$lib_path" timeout 30 "$dir/gufo" --help 2>&1)"; then
     die "gufo --help failed: $dir/gufo ($help_out)"
   fi
   log "gufo --help output:"
   printf '%s\n' "$help_out"
-  if ! version_out="$(timeout 30 "$dir/gufo" --version 2>&1)"; then
+  if ! version_out="$(LD_LIBRARY_PATH="$lib_path" timeout 30 "$dir/gufo" --version 2>&1)"; then
     die "gufo --version failed: $dir/gufo ($version_out)"
   fi
   log "gufo --version output:"
   printf '%s\n' "$version_out"
+  if ! python3 "$DOCKERFILE_DIR/runtime_libs.py" check --root "$stage_root"; then
+    die "gufo runtime shared-library validation failed for $stage_root"
+  fi
   # gufo dlopen's its runtime modules on first NPU/model use
   # (lib/gufo/libgufo_npu_xrt.so for XRT, libloom_text_embed.so for
   # Loom; src/platform/npu/probe.cpp, CMakeLists.txt install rules):
   # both ship in the packaged tree next to gufo and are required,
-  # checked ELF-only here (ldd would need XRT present on the packaging
-  # host; the OCI smoke check above resolves it against the baked
-  # /opt/xilinx/xrt prefix).
-  [ -e "$dir/../lib/gufo/libgufo_npu_xrt.so" ] || die "libgufo_npu_xrt.so sibling module is required next to gufo: $dir/../lib/gufo/libgufo_npu_xrt.so"
-  check_elf_only "$dir/../lib/gufo/libgufo_npu_xrt.so"
-  [ -e "$dir/../lib/gufo/libloom_text_embed.so" ] || die "libloom_text_embed.so sibling module is required next to gufo: $dir/../lib/gufo/libloom_text_embed.so"
-  check_elf_only "$dir/../lib/gufo/libloom_text_embed.so"
+  # checked ELF-only here (the OCI smoke check resolves them against
+  # the baked /opt/xilinx/xrt prefix).
+  [ -e "$stage_root/lib/gufo/libgufo_npu_xrt.so" ] || die "libgufo_npu_xrt.so sibling module is required next to gufo: $stage_root/lib/gufo/libgufo_npu_xrt.so"
+  check_elf_only "$stage_root/lib/gufo/libgufo_npu_xrt.so"
+  [ -e "$stage_root/lib/gufo/libloom_text_embed.so" ] || die "libloom_text_embed.so sibling module is required next to gufo: $stage_root/lib/gufo/libloom_text_embed.so"
+  check_elf_only "$stage_root/lib/gufo/libloom_text_embed.so"
 }
 
 # --- OCI build (and staging the bin tree for packaging) ---
 # Per-run staging dir avoids races when two invocations overlap.
-staging_bin="$workdir/gufo/bin"
+staging_root="$workdir/gufo"
+staging_bin="$staging_root/bin"
 
 if [ "$skip_oci" = false ]; then
   if [ -n "${CONTAINER_ENGINE:-}" ]; then
@@ -626,23 +640,27 @@ if [ "$skip_oci" = false ]; then
   fi
 
   if [ "$skip_packages" = false ]; then
-    mkdir -p "$staging_bin" "$staging_bin/../lib/gufo"
+    mkdir -p "$staging_bin" "$staging_root/lib/gufo" "$staging_root/lib/runtime"
     container_id="$("$ENGINE" create "$IMAGE:$IMAGE_TAG")"
     log "Copying /opt/strixd/runners/gufo/bin/ out of the built image ..."
     "$ENGINE" cp "$container_id:/opt/strixd/runners/gufo/bin/." "$staging_bin/"
     log "Copying /opt/strixd/runners/gufo/lib/gufo/ out of the built image ..."
-    "$ENGINE" cp "$container_id:/opt/strixd/runners/gufo/lib/gufo/." "$staging_bin/../lib/gufo/"
+    "$ENGINE" cp "$container_id:/opt/strixd/runners/gufo/lib/gufo/." "$staging_root/lib/gufo/"
+    log "Copying /opt/strixd/runners/gufo/lib/runtime/ out of the built image ..."
+    "$ENGINE" cp "$container_id:/opt/strixd/runners/gufo/lib/runtime/." "$staging_root/lib/runtime/"
     "$ENGINE" rm -f "$container_id" >/dev/null
     container_id=""
     [ -x "$staging_bin/gufo" ] || die "staged gufo is missing or not executable: $staging_bin/gufo"
-    [ -e "$staging_bin/../lib/gufo/libgufo_npu_xrt.so" ] || die "staged libgufo_npu_xrt.so is missing: $staging_bin/../lib/gufo/libgufo_npu_xrt.so"
-    [ -e "$staging_bin/../lib/gufo/libloom_text_embed.so" ] || die "staged libloom_text_embed.so is missing: $staging_bin/../lib/gufo/libloom_text_embed.so"
+    [ -e "$staging_root/lib/gufo/libgufo_npu_xrt.so" ] || die "staged libgufo_npu_xrt.so is missing: $staging_root/lib/gufo/libgufo_npu_xrt.so"
+    [ -e "$staging_root/lib/gufo/libloom_text_embed.so" ] || die "staged libloom_text_embed.so is missing: $staging_root/lib/gufo/libloom_text_embed.so"
+    [ -n "$(find "$staging_root/lib/runtime" -maxdepth 1 -type f -name '*.so*' -print -quit)" ] || die "staged bundled runtime libraries are missing: $staging_root/lib/runtime"
   fi
 else
   # No OCI build: smoke-check and package a supplied prebuilt bin tree.
-  [ -n "$GUFO_BIN_DIR" ] || die "--skip-oci requires --bin-dir or GUFO_BIN_DIR (the engine root: bin/gufo plus lib/gufo/*.so)"
+  [ -n "$GUFO_BIN_DIR" ] || die "--skip-oci requires --bin-dir or GUFO_BIN_DIR (the engine root: bin/gufo, lib/gufo/*.so and lib/runtime/*.so*)"
   [ -d "$GUFO_BIN_DIR" ] || die "GUFO_BIN_DIR is not a directory: $GUFO_BIN_DIR"
-  staging_bin="$(cd -- "$GUFO_BIN_DIR" && pwd)/bin"
+  staging_root="$(cd -- "$GUFO_BIN_DIR" && pwd)"
+  staging_bin="$staging_root/bin"
   log "Packaging supplied bin dir: $staging_bin"
   smoke_check_local "$staging_bin"
 fi
@@ -657,13 +675,13 @@ if [ "$skip_packages" = false ]; then
   # the concrete version + YAML-quoted staging path, replacing the
   # whole src scalar. The rocm-gfx1151 Runner must keep the ROCm base
   # dependency.
-  python3 - "$NFPM_CONFIG" "$rendered_config" "$RUNNER_VERSION" "$staging_bin" "$PIN_ROCM_VERSION" <<'PY'
+  python3 - "$NFPM_CONFIG" "$rendered_config" "$RUNNER_VERSION" "$staging_bin" "$PIN_ROCM_VERSION" "$DOCKERFILE_DIR" <<'PY'
 import json
 import pathlib
 import re
 import sys
 
-src_path, out_path, version, staging, pin_rocm_version = sys.argv[1:6]
+src_path, out_path, version, staging, pin_rocm_version, script_dir = sys.argv[1:7]
 configuration = "rocm-gfx1151"
 text = pathlib.Path(src_path).read_text()
 text = text.replace("${RUNNER_VERSION:-0.1.0}", version)
@@ -676,27 +694,44 @@ if _staging_root.endswith("/bin"):
     _staging_root = _staging_root[:-4]
 quoted_lib = json.dumps(_staging_root + "/lib/gufo/")
 quoted_lib_plain = json.dumps(_staging_root + "/lib/gufo")
+quoted_runtime = json.dumps(_staging_root + "/lib/runtime/")
+quoted_runtime_plain = json.dumps(_staging_root + "/lib/runtime")
 text, n1 = re.subn(r"""(?:"\./build/gufo/bin/"|'\./build/gufo/bin/'|\./build/gufo/bin/)""", lambda _m: quoted_staging, text)
 text, n2 = re.subn(r"""(?:"\./build/gufo/bin"|'\./build/gufo/bin'|\./build/gufo/bin)""", lambda _m: quoted_staging_plain, text)
 text, n3 = re.subn(r"""(?:"\./build/gufo/lib/gufo/"|'\./build/gufo/lib/gufo/'|\./build/gufo/lib/gufo/)""", lambda _m: quoted_lib, text)
 text, n4 = re.subn(r"""(?:"\./build/gufo/lib/gufo"|'\./build/gufo/lib/gufo'|\./build/gufo/lib/gufo)(?=$|\s|,)""", lambda _m: quoted_lib_plain, text)
-if n1 + n2 == 0 or n3 + n4 == 0:
-    sys.stderr.write("ERROR: staging path placeholder ./build/gufo/bin or ./build/gufo/lib/gufo not found in nfpm config\n")
+text, n5 = re.subn(r"""(?:"\./build/gufo/lib/runtime/"|'\./build/gufo/lib/runtime/'|\./build/gufo/lib/runtime/)""", lambda _m: quoted_runtime, text)
+text, n6 = re.subn(r"""(?:"\./build/gufo/lib/runtime"|'\./build/gufo/lib/runtime'|\./build/gufo/lib/runtime)(?=$|\s|,)""", lambda _m: quoted_runtime_plain, text)
+if n1 + n2 == 0 or n3 + n4 == 0 or n5 + n6 == 0:
+    sys.stderr.write("ERROR: staging path placeholder ./build/gufo/bin, ./build/gufo/lib/gufo or ./build/gufo/lib/runtime not found in nfpm config\n")
+    sys.exit(1)
+text, n7 = re.subn(
+    r"""(?:"\./runners/gufo/([^"]+)"|'\./runners/gufo/([^']+)'|\./runners/gufo/([^\s]+))""",
+    lambda m: json.dumps(
+        script_dir.rstrip("/") + "/" + next(g for g in m.groups() if g)
+    ),
+    text,
+)
+if n7 == 0:
+    sys.stderr.write("ERROR: runner config path placeholder ./runners/gufo/ not found in nfpm config\n")
     sys.exit(1)
 # Per-packager deps (verified with nfpm 2.49.2: overrides.depends
 # replaces the base depends list): build each packager's list from the
 # template's base depends and any existing overrides.depends, then add
-# the required runtime deps. One extra runtime dep is declared for
-# gufo (verified in docs/NOTES.md, R4): libgomp1/libgomp (gufo_core
-# links OpenMP::OpenMP_CXX when find_package(OpenMP) finds it,
-# CMakeLists.txt:527-554). ICU/libwebp/libopus runtime libraries are
-# part of the base system on Ubuntu 24.04/Fedora. XRT is NOT declared:
-# the main binary does not link it (the NPU module dlopen's it on
-# first NPU use). The HIP runtime libraries come from the ROCm
-# nightly base package, pulled in by the base depends entry. An
-# existing overrides mapping is merged in place (unrelated packager
-# settings preserved, no duplicate top-level keys); one is created
-# only when absent.
+# the required runtime deps. Declared for gufo (verified in
+# docs/NOTES.md, R4): libgomp1/libgomp (gufo_core links
+# OpenMP::OpenMP_CXX when find_package(OpenMP) finds it,
+# CMakeLists.txt:527-554) and ffmpeg (gufo execs ffmpeg/ffprobe at
+# runtime). ICU/libwebp/libopus and their non-system closure are
+# bundled from the Ubuntu 24.04 build image into lib/runtime instead
+# of versioned distro package dependencies (Ubuntu 26.04 ships ICU 78;
+# the binary links ICU 74). XRT is NOT declared as a package
+# dependency: the main binary does not link it (the NPU module dlopen's
+# it on first NPU use) and no distribution package exists. The HIP
+# runtime libraries come from the ROCm nightly base package, pulled in
+# by the base depends entry. An existing overrides mapping is merged in
+# place (unrelated packager settings preserved, no duplicate top-level
+# keys); one is created only when absent.
 def _strip_props(raw):
     # Drop leading YAML anchor/tag property tokens (&anchor, !tag).
     toks = raw.strip().split()
@@ -1026,8 +1061,14 @@ if "${RUNNER_VERSION" in text or "$RUNNER_VERSION" in text:
 if "./build/gufo/lib/gufo" in text:
     sys.stderr.write("ERROR: unrendered staging lib path placeholder in nfpm config\n")
     sys.exit(1)
+if "./build/gufo/lib/runtime" in text:
+    sys.stderr.write("ERROR: unrendered staging runtime path placeholder in nfpm config\n")
+    sys.exit(1)
 if "./build/gufo/bin" in text:
     sys.stderr.write("ERROR: unrendered staging path placeholder in nfpm config\n")
+    sys.exit(1)
+if "./runners/gufo/" in text:
+    sys.stderr.write("ERROR: unrendered runner config path placeholder in nfpm config\n")
     sys.exit(1)
 _version_field = re.search(
     r"(?m)^version\s*:\s*\"?([^\s\"]+)\"?", text
