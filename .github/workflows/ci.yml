@@ -17,6 +17,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Cross-repo drift checks (S-24)
+        run: python3 scripts/check-drift.py --glossary --engines --ci
+
       - name: Validate runners.json structure
         run: |
           jq -e '
