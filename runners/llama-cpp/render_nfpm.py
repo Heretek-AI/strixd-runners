@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-VERSION_RE = re.compile(r"^[0-9][A-Za-z0-9.+~-]*$")
+VERSION_RE = re.compile(r"^\d[A-Za-z0-9.+~-]*$")
 ROCM_DEP = "strixd-rocm-nightly-gfx1151"
 
 
@@ -80,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         rendered = render(sys.stdin.read(), version=args.version, bin_dir=args.bin_dir,
                           share_dir=args.share_dir, configuration=args.configuration)
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         raise fail(str(exc))
     sys.stdout.write(rendered)
     return 0

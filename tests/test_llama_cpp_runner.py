@@ -342,6 +342,7 @@ def _make_fixture(
     unsafe_member: str | None = None,
     missing_required: str | None = None,
     bad_mode: bool = False,
+    unsafe_mode: bool = False,
     extra_member: str | None = None,
 ) -> tuple[Path, Path, Path, dict]:
     """Create a synthetic pinned release fixture + fake curl."""
@@ -388,6 +389,8 @@ def _make_fixture(
                 mode = 0o644 if bad_mode and name == "llama-server" else (
                     0o755 if name in ("llama-server", "llama-cli", "llama-bench", "ggml-rpc-server") else 0o644
                 )
+                if unsafe_mode and name == "LICENSE":
+                    mode = 0o666
                 info.external_attr = (mode & 0xFFFF) << 16
                 zf.writestr(info, data)
             if archive_extra:
@@ -420,6 +423,8 @@ def _make_fixture(
                 info.mode = 0o644 if bad_mode and name == "llama-server" else (
                     0o755 if name in ("llama-server", "llama-cli", "llama-bench", "ggml-rpc-server") else 0o644
                 )
+                if unsafe_mode and name == "LICENSE":
+                    info.mode = 0o666
                 tf.addfile(info, io.BytesIO(data))
             # Legitimate relative symlink chain next to the libs.
             link = tarfile.TarInfo(f"{topdir}/libggml-base.so")
@@ -549,6 +554,8 @@ class FetchReleaseBehaviorTest(unittest.TestCase):
             self.assertTrue((out / "llama-server").is_file())
             self.assertTrue(os.access(out / "llama-server", os.X_OK))
             self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE((out / "llama-server").stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE((out / "LICENSE").stat().st_mode), 0o644)
             self.assertEqual((out / "LICENSE").read_text(), "MIT License test fixture\n")
             self.assertIn("--proto =https", log)
             self.assertIn("--proto-redir =https", log)
@@ -664,6 +671,52 @@ class FetchReleaseBehaviorTest(unittest.TestCase):
             result, _ = _run_fetch(release_path, bin_dir, tmp / "out")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("executable", result.stderr)
+
+
+    def test_archive_unsafe_permissions_rejected(self) -> None:
+        for configuration in ("rocm-gfx1151", "vulkan"):
+            with self.subTest(configuration=configuration), tempfile.TemporaryDirectory() as raw:
+                tmp = Path(raw)
+                release_path, bin_dir, _, _ = _make_fixture(
+                    tmp, configuration=configuration, unsafe_mode=True
+                )
+                result, _ = _run_fetch(
+                    release_path, bin_dir, tmp / "out", configuration=configuration
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unsafe permissions", result.stderr)
+                self.assertFalse((tmp / "out").exists())
+
+    def test_release_path_name_symlink_and_root_restrictions(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            release_path, bin_dir, _, _ = _make_fixture(tmp)
+            wrong_name = tmp / "evil.json"
+            wrong_name.write_bytes(release_path.read_bytes())
+            result, _ = _run_fetch(wrong_name, bin_dir, tmp / "out")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("must name release.json", result.stderr)
+            link_dir = tmp / "linked"
+            link_dir.symlink_to(tmp, target_is_directory=True)
+            result, _ = _run_fetch(link_dir / "release.json", bin_dir, tmp / "out")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("symlink", result.stderr)
+            with tempfile.TemporaryDirectory() as other_raw:
+                other = Path(other_raw)
+                result, _ = _run_fetch(release_path, bin_dir, other / "out")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("escapes trusted root", result.stderr)
+
+    def test_output_symlink_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            release_path, bin_dir, _, _ = _make_fixture(tmp)
+            real = tmp / "real"
+            real.mkdir()
+            (tmp / "out").symlink_to(real, target_is_directory=True)
+            result, _ = _run_fetch(release_path, bin_dir, tmp / "out")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("symlink", result.stderr)
 
     def test_good_vulkan_tar_archive_and_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

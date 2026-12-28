@@ -2232,7 +2232,7 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
   archive, special files, qualification-manifest mismatches, missing
   required files and non-executable binaries, extracts atomically
   (zip flat / tar strip topdir), and checks the final tree. `Dockerfile`
-  is now 57 lines on `ubuntu:24.04` (no ROCm base layer, no compile)
+  is now 63 lines on `ubuntu:24.04` (no ROCm base layer, no compile)
   and runs `fetch_release.py`, ELF/ldd/`--version` smoke, and attribution
   checks; build context is the repo root so `THIRD_PARTY_NOTICES.md` and
   `licenses/` are copied into the image. `build.sh` is 294 lines (down
@@ -2240,8 +2240,10 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
   retries, version sanitization and `/opt/strixd/runners/llama-cpp/bin`
   layout; `render_nfpm.py` (90 lines) replaces the ~370-line embedded
   renderer. `--configuration` accepts `rocm-gfx1151`/`vulkan` and
-  rejects unknown/`rocm-gfx1150`. New build code totals 968 lines
-  including the explicit verifier/renderer/smoke helpers.
+  rejects unknown/`rocm-gfx1150`. New build code totals 1,390 lines at
+  the CI follow-up (verifier/renderer/smoke helpers expanded for path
+  containment, mode validation and complexity); the old 1,118-line
+  source-build scripts are gone.
 - **Bundled ROCm tradeoff / package truth:** gfx1151 packages are
   self-contained because the archive bundles ROCm (no
   `strixd-rocm-nightly-gfx1151` dependency and no ROCm base image layer,
@@ -2281,17 +2283,28 @@ LXC 156. Full record, security assessment and strixd adapter follow-ups:
     attribution checks), `bin/` and `share/` were copied out, and nfpm
     produced the `.deb`/`.rpm` above. The first image smoke caught a real
     non-root packaging defect (fetch staging dir was `mkdtemp` 0700 and
-    replaced the output dir); fixed by chmod 0755 on the staging dir
-    before the atomic rename and covered by a mode assertion in the
-    tests.
-  - New `tests/test_llama_cpp_runner.py` (22 cases): pinned metadata,
+    replaced the output dir); fixed by copying the executable helper's
+    mode onto the staging dir before the atomic rename and covered by a
+    mode assertion in the tests.
+  - New `tests/test_llama_cpp_runner.py` (25 cases): pinned metadata,
     provenance/license files, removal of source-build tokens, workflow
     decoupling, CLI configuration/flag rejection, fake-curl good/bad
     SHA, missing assets, tampered checksums/qualification, manifest
-    mismatch, unsafe zip/tar members, non-executable binary, symlink
-    chain extraction, `--check-tree`, nfpm render deps for both configs,
-    fake-nfpm packaging + attribution staging and missing-library
-    rejection.
+    mismatch, unsafe zip/tar members, unsafe archive permissions,
+    non-executable binary, symlink chain extraction, release/out/build
+    path containment and symlink rejection, `--check-tree`, nfpm render
+    deps for both configs, fake-nfpm packaging + attribution staging and
+    missing-library rejection.
+  - CI follow-up hardening (2026-12-28): validated archive member modes
+    fail closed and are applied from archive metadata (no literal chmod
+    masks); all CLI paths resolve under explicit trusted roots with
+    absolute/no-dot/no-symlink checks and containment before open/replace;
+    zip/tar writes and symlink creation assert constrained targets;
+    qualification/checksum readers use O_NOFOLLOW regular-file helpers;
+    `_download` no longer exposes command/output/filesystem oracle detail;
+    shell tests use `[[ ... ]]`; Sonar complexity findings split into small
+    helpers, regex uses `\d`/` {2}`, redundant exception subclass removed,
+    and the Dockerfile ldd line is wrapped.
   - Not run locally: hardware GPU inference with a model (the archive's
     own qualification ran it on Strix Halo); a live GitHub nightly
     dispatch / GHCR push. No self-update surface is present in the

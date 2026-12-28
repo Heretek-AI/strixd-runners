@@ -44,7 +44,13 @@ RUN set -eu; \
       file_out="$(file "$bin/$b")"; printf '%s\n' "$file_out"; \
       case "$file_out" in *ELF*) ;; *) echo "ERROR: $b is not an ELF executable" >&2; exit 1 ;; esac; \
       ldd_out="$(ldd "$bin/$b" 2>&1 || true)"; \
-      case "$ldd_out" in *"not found"*) echo "ERROR: ldd reports missing libraries for $b" >&2; printf '%s\n' "$ldd_out" >&2; exit 1 ;; *) ;; esac; \
+      case "$ldd_out" in \
+        *"not found"*) \
+          echo "ERROR: ldd reports missing libraries for $b" >&2; \
+          printf '%s\n' "$ldd_out" >&2; \
+          exit 1 ;; \
+        *) ;; \
+      esac; \
       "$bin/$b" --version; \
     done; \
     getent group strixd >/dev/null || groupadd --system strixd; \
