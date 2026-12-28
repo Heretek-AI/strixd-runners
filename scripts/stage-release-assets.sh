@@ -9,10 +9,11 @@
 # configurations of one Engine from colliding on the release.
 #
 # Why not one tarball per target (the pre-2026-12-23 shape)?
-# GitHub caps release assets at < 2 GiB, and the llama-cpp ROCm
-# deb+rpm pair alone is ~2.2 GiB (run 51413462784 died at upload
-# with HTTP 422). Each package individually is ~1.1 GiB, well
-# under the cap. The published nightly URL in runners.json
+# GitHub caps release assets at < 2 GiB, and an engine's deb+rpm pair
+# can exceed that (the pre-#245 llama-cpp ROCm pair was ~2.2 GiB; run
+# 51413462784 died at upload with HTTP 422). Each package individually
+# must stay under the cap (llama-cpp now uses zstd compression; see
+# docs/NOTES.md). The published nightly URL in runners.json
 # names the .deb asset — the exact file whose SHA-256 the
 # channel records — so one-URL consumers (the Tier Store
 # downloader + `verify_artifact_sha256`) work unchanged.

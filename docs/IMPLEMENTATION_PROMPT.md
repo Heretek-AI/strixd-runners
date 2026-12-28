@@ -74,10 +74,10 @@ Running `./scripts/resolve-rocm-nightly.sh gfx1151` against `https://nightly.rep
 - **Acceptance:** `shellcheck scripts/*.sh` exits 0; `./scripts/check-upstream-changes.sh` outputs valid JSON array containing all 8 runner IDs when `channels.nightly` is `null`.
 
 ### R2 — `llama-cpp` (`rocm-gfx1151` + `vulkan`) Runner Build
-- **Do:**
-  - Add `runners/llama-cpp/{Dockerfile,build.sh}` layering on `strixd-rocm-nightly-gfx1151` (`-DGGML_HIP=ON -DAMDGPU_TARGETS=gfx1151` for `rocm-gfx1151`, `-DGGML_VULKAN=ON` for `vulkan`).
-  - Add ELF/ldd + `llama-server --version` smoke check and package `/opt/strixd/runners/llama-cpp/bin` via `nfpm`.
-- **Acceptance:** `shellcheck runners/llama-cpp/build.sh` exits 0; `nfpm pkg` dry-run/build produces both `.deb` and `.rpm` with `Depends: strixd-rocm-nightly-gfx1151`.
+- **Do (updated 2026-12-28, issue #245):**
+  - Consume pinned prebuilt upstream archives via `runners/llama-cpp/release.json` + `fetch_release.py`: `rocm-gfx1151` uses `lemonade-sdk/llamacpp-rocm` `b1420` gfx1151 zip (bundled ROCm runtime, checksums/qualification verified), `vulkan` uses `ggml-org/llama.cpp` `b13731` Ubuntu Vulkan tar.gz (same llama.cpp build 13731). This replaced the earlier source HIP/Vulkan compile path (Dockerfile base is `ubuntu:24.04`, no ROCm base layer).
+  - Add ELF/ldd + `llama-server --version`/`llama-cli --version` smoke check (`smoke.sh`) and package `/opt/strixd/runners/llama-cpp/{bin,share/licenses/llama-cpp}` via `nfpm` with per-configuration runtime deps rendered from `release.json`.
+- **Acceptance:** `shellcheck runners/llama-cpp/build.sh` exits 0; `nfpm` produces both `.deb` and `.rpm` for both configurations (`rocm-gfx1151` is self-contained with bundled ROCm and does not depend on `strixd-rocm-nightly-gfx1151`; `vulkan` declares its loader/OpenSSL/zstd/OpenMP deps).
 
 ### R3 — `libosmos` (`rocm-gfx1151`) Runner Build
 - **Do:**
